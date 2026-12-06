@@ -1,13 +1,14 @@
 #!/bin/sh
 # travel-firstboot: run once over ssh after flashing (ssh root@192.168.111.1).
 # Sets the secrets that are deliberately NOT baked into the image:
-# root password, your SSH key, the private SSID key, and the Tailscale login.
+# root password, your SSH key, the private SSID key, the side-screen PIN and
+# the Tailscale login.
 set -e
 
-echo "== 1/4 root password (used by LuCI)"
+echo "== 1/5 root password (used by LuCI)"
 passwd root
 
-echo "== 2/4 SSH public key (paste one line, e.g. holocron's ~/.ssh/id_ed25519.pub)"
+echo "== 2/5 SSH public key (paste one line, e.g. holocron's ~/.ssh/id_ed25519.pub)"
 read -r KEY
 case "$KEY" in ssh-*) ;; *) echo "that does not look like a public key"; exit 1 ;; esac
 mkdir -p /etc/dropbear
@@ -17,7 +18,7 @@ uci set dropbear.@dropbear[0].PasswordAuth='off'
 uci set dropbear.@dropbear[0].RootPasswordAuth='off'
 uci commit dropbear
 
-echo "== 3/4 Wi-Fi key for SSID TravelAndChill (min 8 chars, NOT the old GL.iNet one)"
+echo "== 3/5 Wi-Fi key for SSID TravelAndChill (min 8 chars, NOT the old GL.iNet one)"
 stty -echo; read -r PSK; stty echo; echo
 [ "${#PSK}" -ge 8 ] || { echo "too short"; exit 1; }
 [ -n "$(uci -q show wireless | grep '=wifi-device')" ] || wifi config
@@ -39,7 +40,13 @@ done
 [ "$n" -gt 0 ] || { echo "no radios found (check: iw phy; logread | grep ath12k)"; exit 1; }
 uci commit wireless
 
-echo "== 4/4 Tailscale (open the printed URL on your phone/Mac and approve)"
+echo "== 4/5 PIN for the side screen (4 to 8 digits; guards the tunnel switch and Wi-Fi QR)"
+stty -echo; read -r PIN; stty echo; echo
+case "$PIN" in *[!0-9]*|"") echo "digits only"; exit 1 ;; esac
+[ "${#PIN}" -ge 4 ] && [ "${#PIN}" -le 8 ] || { echo "4 to 8 digits"; exit 1; }
+( umask 077; printf '%s\n' "$PIN" > /etc/slate-panel.pin )
+
+echo "== 5/5 Tailscale (open the printed URL on your phone/Mac and approve)"
 /etc/init.d/tailscale enable
 /etc/init.d/tailscale start
 sleep 3
