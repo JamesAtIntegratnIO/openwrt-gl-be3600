@@ -35,7 +35,7 @@ LAN is 192.168.111.1. No secrets are in the image.
 
 ```sh
 ssh root@192.168.111.1
-travel-firstboot     # root password, SSH key, Wi-Fi key, Tailscale login
+travel-firstboot     # root password, SSH key, Wi-Fi key, screen PIN, Tailscale login
 ```
 
 Then LuCI > Services > Travelmate to add an uplink, and LuCI > System >
@@ -45,6 +45,22 @@ Custom Commands for "Home tunnel ON" / "Portal mode".
 home exit node (`EXIT_NODE` in `/etc/home-tunnel.conf`); `off` uses the local
 uplink directly while home subnets stay reachable; `guard` (cron, every
 minute) pauses home routes while the uplink's subnet overlaps them.
+
+## Side screen (`package/utils/slate-panel`)
+
+Replaces the port's demo spinner. Locked, it shows tunnel state, uplink and
+client count. A tap asks for the PIN (`/etc/slate-panel.pin`, set by
+`travel-firstboot`); after it: tunnel on/off, a QR code to join the private
+Wi-Fi, and Lock. Five wrong PINs lock the pad for 30 s, doubling up to 15 min.
+It locks itself after 30 s idle and dims after 60 s.
+
+The PIN keeps a passer-by from reading your Wi-Fi key or switching the tunnel
+off. It is not protection against someone who takes the router: the flash is
+not encrypted.
+
+Preview without hardware: build `src/slate-panel.c` on a PC and run
+`slate-panel -t out` to get one PPM per screen. The QR encoder was checked
+module for module against the python `qrcode` library.
 
 ## One-time repository settings
 
