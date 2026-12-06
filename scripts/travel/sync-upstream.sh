@@ -43,7 +43,14 @@ OURS_ON_CONFLICT=(
 #   0362 rx dma direction        = port 0420 + 0421
 #   0368 spread Rx ring irqs     = port 0379
 #   0370 wake completed Tx queue = port 0372
+#   generic 830-01..05 (TME-L header, secure WCSS PIL driver that boots the
+#   Wi-Fi firmware) = port 2007 + 2010
 DROP_UPSTREAM=(
+	target/linux/generic/pending-6.18/830-01-mailbox-qcom-share-TME-L-QMP-client-header.patch
+	target/linux/generic/pending-6.18/830-02-dt-bindings-remoteproc-qcom-document-hexagon-based-wcss-secure-pil.patch
+	target/linux/generic/pending-6.18/830-03-remoteproc-qcom-add-hexagon-based-wcss-secure-pil-driver.patch
+	target/linux/generic/pending-6.18/830-04-remoteproc-qcom-wcss-sec-add-split-firmware-support.patch
+	target/linux/generic/pending-6.18/830-05-dt-bindings-remoteproc-wcss-sec-describe-split-firmware.patch
 	target/linux/qualcommbe/patches-6.18/0362-net-ethernet-qualcomm-ppe-fix-rx-dma-mapping-direction.patch
 	target/linux/qualcommbe/patches-6.18/0368-net-ethernet-qualcomm-edma-spread-Rx-ring-interrupts-over-cores.patch
 	target/linux/qualcommbe/patches-6.18/0370-net-ethernet-qualcomm-edma-wake-the-Tx-queue-of-the-completed-ring.patch
