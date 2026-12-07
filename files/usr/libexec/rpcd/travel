@@ -142,8 +142,15 @@ call)
 		''|[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]) ;;
 		*) fail "Hardware address looks like aa:bb:cc:dd:ee:ff"; exit 0 ;;
 		esac
-		case "$radio" in radio[0-9]) ;; *) fail "bad radio"; exit 0 ;; esac
 		[ -n "$ssid" ] || { fail "no network name"; exit 0; }
+		if [ -z "$radio" ]; then
+			# a saved network joined from the saved list: use the radio it was saved on
+			for s in $(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-iface$/\1/p"); do
+				[ "$(uci -q get wireless."$s".mode)" = sta ] || continue
+				[ "$(uci -q get wireless."$s".ssid)" = "$ssid" ] && radio="$(uci -q get wireless."$s".device)"
+			done
+		fi
+		case "$radio" in radio[0-9]) ;; *) fail "Scan first, then join it from the list"; exit 0 ;; esac
 		if [ -n "$key" ] && { [ "${#key}" -lt 8 ] || [ "${#key}" -gt 63 ]; }; then
 			fail "Password must be 8 to 63 characters"
 			exit 0
