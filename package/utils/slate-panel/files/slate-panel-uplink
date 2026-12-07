@@ -194,7 +194,7 @@ ap_for_uplink() {	# radio, ssid
 }
 
 add() {	# radio, key, ssid, [mac]
-	local radio="$1" key="$2" ssid="$3" mac="$4" s
+	local radio="$1" key="$2" ssid="$3" mac="$4" s old u
 
 	case "$mac" in
 	'') ;;
@@ -210,6 +210,11 @@ add() {	# radio, key, ssid, [mac]
 	fi
 	local known=1
 	s="$(find_sta "$ssid")" || { known=0; s="$(uci add wireless wifi-iface)"; }
+	# moving a saved network to another radio: drop its old travelmate entry
+	old="$(uci -q get wireless."$s".device)"
+	if [ "$known" = 1 ] && [ -n "$old" ] && [ "$old" != "$radio" ]; then
+		u="$(trm_uplink "$old" "$ssid")" && uci delete travelmate."$u"
+	fi
 	uci -q batch <<-EOT
 		set wireless.$s.device='$radio'
 		set wireless.$s.mode='sta'
