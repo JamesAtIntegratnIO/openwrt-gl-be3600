@@ -259,7 +259,7 @@ dialog .actions { display: flex; gap: 10px; justify-content: flex-end; margin-to
 const $ = (id) => document.getElementById(id);
 const DEMO = location.search.includes("demo");
 let token = sessionStorage.getItem("travel-token") || "";
-let st = null, pollTimer = 0, joining = null;
+let st = null, pollTimer = 0, joining = null, joinWait = null;
 
 function el(tag, attrs, ...kids) {
 	const e = document.createElement(tag);
@@ -386,8 +386,20 @@ function render() {
 	pill($("eth-pill"), wan.ip ? (st.uplink === "Wired" ? "In use" : "Standby") : "Not connected", wan.ip ? "green" : "");
 
 	/* repeater */
-	$("rep-name").textContent = wifiUp ? st.uplink : "Not connected to a Wi-Fi network";
-	$("rep-sub").textContent = wifiUp ? "Address " + ((st.repeater || {}).ip || "pending") :
+	/* travelmate's station is "radio/ssid/bssid"; it counts once it says connected */
+	const staSsid = /^connected/.test(st.travelmate || "") ? (st.station || "").split("/").slice(1, -1).join("/") : "";
+	const joined = joinWait && staSsid === joinWait.ssid;
+	const pending = joinWait && Date.now() < joinWait.until && !joined;
+	if (joinWait && !pending) {
+		if (joined) toast("Connected to " + joinWait.ssid + ".");
+		else toast("Could not connect to " + joinWait.ssid + ". The router said: " + (st.travelmate || "nothing yet"));
+		joinWait = null;
+	}
+	$("rep-name").textContent = pending ? "Joining " + joinWait.ssid + "\u2026" :
+		wifiUp ? st.uplink : staSsid ? staSsid : "Not connected to a Wi-Fi network";
+	$("rep-sub").textContent = pending ? "Router says: " + (st.travelmate || "starting") + ". This can take a minute." :
+		wifiUp ? "Address " + ((st.repeater || {}).ip || "pending") :
+		staSsid ? "Connected as a standby" + ((st.repeater || {}).ip ? " (address " + st.repeater.ip + ")" : "") + ". The cable is in use while it is plugged in." :
 		"Scan to join a hotel network or a phone hotspot.";
 	$("rep-bars").replaceChildren(wifiUp ? bars(st.bars) : "");
 	const sl = $("savedlist");
@@ -482,7 +494,12 @@ $("j-cancel").addEventListener("click", () => $("joindlg").close());
 $("joinform").addEventListener("submit", async () => {
 	try {
 		const r = await call("join", { ssid: joining.ssid, radio: joining.radio, key: $("j-key").value, mac: $("j-mac").value.trim() });
-		toast(r.ok ? "Joining " + joining.ssid + ". This takes up to a minute." : r.error);
+		if (r.ok) {
+			joinWait = { ssid: joining.ssid, until: Date.now() + 120000 };
+			$("nets").replaceChildren();
+			render();
+			window.scrollTo({ top: 0, behavior: "smooth" });
+		} else toast(r.error);
 	} catch (e) { toast("Could not join: " + e.message); }
 	$("j-key").value = "";
 });
@@ -574,7 +591,7 @@ async function start() {
 	const tab = location.hash.slice(1).split("?")[0];
 	show(["internet", "wireless", "clients", "vpn", "system"].includes(tab) ? tab : "internet");
 	clearInterval(pollTimer);
-	pollTimer = setInterval(refresh, 5000);
+	pollTimer = setInterval(refresh, 3000);
 }
 if (token || DEMO) start(); else showLogin();
 </script>
