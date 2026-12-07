@@ -26,7 +26,8 @@ status() {
 	json_add_string version "$(. /etc/openwrt_release 2>/dev/null; echo "$DISTRIB_DESCRIPTION")"
 	read -r up _ < /proc/uptime
 	json_add_int uptime "${up%%.*}"
-	json_add_string travelmate "$(ubus call travelmate status 2>/dev/null | jsonfilter -e '@.data.travelmate_status' 2>/dev/null)"
+	json_add_string travelmate "$(jsonfilter -i /tmp/trm_runtime.json -e '@.data.travelmate_status' 2>/dev/null)"
+	json_add_string wifi_ssid "$(/usr/libexec/slate-panel-status wifi 2>/dev/null | sed -n 's/^ssid=//p')"
 	read -r load _ < /proc/loadavg
 	json_add_string load "$load"
 	json_add_int mem_total "$(awk '/^MemTotal/ {print $2}' /proc/meminfo)"
