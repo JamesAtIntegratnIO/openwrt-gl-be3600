@@ -2,3 +2,7 @@
 /etc/home-tunnel.conf
 /etc/slate-panel.pin
 /etc/tailscale/
+/etc/slate-panel.macseed
+/etc/travel-lists.stamp
+/etc/banip/backup/
+/etc/adblock/backup/

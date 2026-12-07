@@ -61,24 +61,118 @@ uci -q delete uhttpd.main.listen_https
 uci -q add_list uhttpd.main.listen_https='192.168.111.1:443'
 uci -q set uhttpd.main.redirect_https='1'
 
-# --- One-tap buttons (LuCI > System > Custom Commands) ---------------------
-for c in tunnel_on tunnel_off tunnel_status; do uci -q delete luci."$c"; done
+# --- Public-network hardening ------------------------------------------------
+# Nothing answers on the uplink side: silent drop, no ping, no unused defaults.
+uci -q set firewall.@defaults[0].drop_invalid='1'
+uci -q set firewall."$WAN_ZONE".input='DROP'
+i=0
+while n="$(uci -q get firewall.@rule[$i].name)"; do
+	case "$n" in
+	Allow-Ping|Allow-IPSec-ESP|Allow-ISAKMP) uci set firewall.@rule[$i].enabled='0' ;;
+	esac
+	i=$((i + 1))
+done
+# a tethered phone or USB modem is an uplink like any other
 uci -q batch <<'EOF'
-set luci.tunnel_on=command
-set luci.tunnel_on.name='Home tunnel ON (all traffic via home)'
-set luci.tunnel_on.command='/usr/bin/home-tunnel on'
-set luci.tunnel_off=command
-set luci.tunnel_off.name='Portal mode (tunnel OFF, use hotel internet)'
-set luci.tunnel_off.command='/usr/bin/home-tunnel off'
-set luci.tunnel_status=command
-set luci.tunnel_status.name='Tunnel status'
-set luci.tunnel_status.command='/usr/bin/home-tunnel status'
+set network.tether=interface
+set network.tether.proto='dhcp'
+set network.tether.device='usb0'
+set network.tether.metric='50'
+set network.tether.hostname='*'
 EOF
+uci -q del_list firewall."$WAN_ZONE".network='tether'
+uci -q add_list firewall."$WAN_ZONE".network='tether'
+# do not tell the hotel's DHCP server our name
+uci -q set network.wan.hostname='*'
+uci -q set network.trm_wwan.hostname='*'
+# DNS and DHCP answer on the travel LAN only
+uci -q delete dhcp.@dnsmasq[0].interface
+uci -q add_list dhcp.@dnsmasq[0].interface='lan'
+# serial console asks for the root password
+uci -q set system.@system[0].ttylogin='1'
+# leftovers from older builds of this image
+for c in tunnel_on tunnel_off tunnel_status; do uci -q delete luci."$c"; done
+for svc in samba4 wsdd2 avahi-daemon; do
+	[ -x /etc/init.d/$svc ] && { /etc/init.d/$svc disable; /etc/init.d/$svc stop; } 2>/dev/null
+done
+
+# --- banIP: known-bad addresses, in and out ------------------------------------
+# Feed names follow banIP 1.8 (spamhaus = the old "drop"). Lists are kept on
+# flash so they are in force right after boot, before any hotel sign-in;
+# /usr/libexec/travel-lists refreshes them once a day when there is internet.
+if [ -f /etc/config/banip ]; then
+	uci -q batch <<'EOF'
+set banip.global.ban_enabled='1'
+set banip.global.ban_autodetect='1'
+set banip.global.ban_fetchcmd='curl'
+set banip.global.ban_blockpolicy='drop'
+set banip.global.ban_autoallowlist='1'
+set banip.global.ban_autoallowuplink='subnet'
+set banip.global.ban_backupdir='/etc/banip/backup'
+set banip.global.ban_triggerdelay='10'
+delete banip.global.ban_trigger
+add_list banip.global.ban_trigger='wan'
+add_list banip.global.ban_trigger='trm_wwan'
+add_list banip.global.ban_trigger='tether'
+delete banip.global.ban_feed
+add_list banip.global.ban_feed='cinsscore'
+add_list banip.global.ban_feed='debl'
+add_list banip.global.ban_feed='dshield'
+add_list banip.global.ban_feed='feodo'
+add_list banip.global.ban_feed='firehol1'
+add_list banip.global.ban_feed='greensnow'
+add_list banip.global.ban_feed='hagezi'
+add_list banip.global.ban_feed='myip'
+add_list banip.global.ban_feed='proxy'
+add_list banip.global.ban_feed='spamhaus'
+add_list banip.global.ban_feed='threat'
+add_list banip.global.ban_feed='tor'
+add_list banip.global.ban_feed='uceprotect1'
+add_list banip.global.ban_feed='urlhaus'
+EOF
+	mkdir -p /etc/banip/backup
+	for d in enro.com www.reddit.com yelp.com detectportal.firefox.com \
+		login.tailscale.com controlplane.tailscale.com; do
+		grep -qxF "$d" /etc/banip/banip.allowlist 2>/dev/null || echo "$d" >> /etc/banip/banip.allowlist
+	done
+	/etc/init.d/banip enable
+fi
+
+# --- adblock: ads, trackers and malware names answered "no such name" ------------
+if [ -f /etc/config/adblock ]; then
+	uci -q batch <<'EOF'
+set adblock.global.adb_enabled='1'
+set adblock.global.adb_dns='dnsmasq'
+set adblock.global.adb_fetchcmd='curl'
+set adblock.global.adb_backupdir='/etc/adblock/backup'
+set adblock.global.adb_triggerdelay='10'
+delete adblock.global.adb_trigger
+add_list adblock.global.adb_trigger='wan'
+add_list adblock.global.adb_trigger='trm_wwan'
+add_list adblock.global.adb_trigger='tether'
+delete adblock.global.adb_feed
+add_list adblock.global.adb_feed='hagezi'
+add_list adblock.global.adb_feed='adguard_tracking'
+add_list adblock.global.adb_feed='certpl'
+add_list adblock.global.adb_feed='phishing_army'
+delete adblock.global.adb_hag_feed
+add_list adblock.global.adb_hag_feed='multi-pro'
+add_list adblock.global.adb_hag_feed='threat-intelligence.medium'
+EOF
+	mkdir -p /etc/adblock/backup
+	for d in detectportal.firefox.com connectivitycheck.gstatic.com captive.apple.com \
+		www.msftconnecttest.com neverssl.com login.tailscale.com controlplane.tailscale.com; do
+		grep -qxF "$d" /etc/adblock/adblock.allowlist 2>/dev/null || echo "$d" >> /etc/adblock/adblock.allowlist
+	done
+	/etc/init.d/adblock enable
+fi
 
 # --- Route-collision guard every minute -----------------------------------
 touch /etc/crontabs/root
 grep -q 'home-tunnel guard' /etc/crontabs/root || \
 	echo '* * * * * /usr/bin/home-tunnel guard >/dev/null 2>&1' >> /etc/crontabs/root
+grep -q 'travel-lists' /etc/crontabs/root || \
+	echo '7,22,37,52 * * * * /usr/libexec/travel-lists >/dev/null 2>&1' >> /etc/crontabs/root
 
 uci commit
 exit 0
