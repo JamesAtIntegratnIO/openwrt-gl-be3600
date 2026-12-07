@@ -211,12 +211,28 @@ allow_list() {
 	json_dump
 }
 
+# Firmware slots (/usr/sbin/fwslot, see travel/SLOTS.md)
+slot_status() {
+	local k v
+	json_init
+	json_add_boolean supported "$([ -x /usr/sbin/fwslot ] && echo 1 || echo 0)"
+	while IFS='=' read -r k v; do
+		case "$k" in
+		booted|state|other|other_version|pending|version|last) json_add_string "$k" "$v" ;;
+		probed) json_add_boolean probed "$v" ;;
+		esac
+	done <<-EOT
+		$(/usr/sbin/fwslot status 2>/dev/null)
+	EOT
+	json_dump
+}
+
 ok() { echo '{"ok":true}'; }
 fail() { json_init; json_add_boolean ok 0; json_add_string error "$1"; json_dump; }
 
 case "$1" in
 list)
-	echo '{"summary":{},"update_status":{},"update_check":{},"update_install":{},"update_set":{"auto":"s","home":"s"},"status":{},"scan":{},"qr":{},"join":{"ssid":"s","radio":"s","key":"s","mac":"s"},"forget":{"ssid":"s"},"tunnel":{"on":true},"wifi_set":{"ssid":"s","key":"s","off":"s","security":"s"},"protect_set":{"banip":true,"adblock":true},"lists_update":{},"allow_list":{},"allow_add":{"site":"s"},"allow_del":{"site":"s"},"screen_set":{"brightness":1,"pin":"s","timeout":1},"reboot":{}}'
+	echo '{"summary":{},"update_status":{},"update_check":{},"update_install":{},"update_set":{"auto":"s","home":"s"},"status":{},"scan":{},"qr":{},"join":{"ssid":"s","radio":"s","key":"s","mac":"s"},"forget":{"ssid":"s"},"tunnel":{"on":true},"wifi_set":{"ssid":"s","key":"s","off":"s","security":"s"},"protect_set":{"banip":true,"adblock":true},"lists_update":{},"allow_list":{},"allow_add":{"site":"s"},"allow_del":{"site":"s"},"screen_set":{"brightness":1,"pin":"s","timeout":1},"slot_status":{},"slot_action":{"action":"s"},"reboot":{}}'
 	;;
 call)
 	input="$(cat)"
@@ -388,6 +404,27 @@ call)
 	lists_update)
 		( /usr/libexec/travel-lists now ) >/dev/null 2>&1 &
 		ok
+		;;
+	slot_status)
+		slot_status
+		;;
+	slot_action)
+		json_load "$input"; json_get_var action action
+		case "$action" in
+		try)
+			# boot the other slot once; it stays only if it is healthy
+			if out="$(/usr/sbin/fwslot try 2>&1)"; then
+				( sleep 2; reboot ) >/dev/null 2>&1 &
+				ok
+			else
+				fail "$out"
+			fi
+			;;
+		commit|cancel)
+			if out="$(/usr/sbin/fwslot "$action" 2>&1)"; then ok; else fail "$out"; fi
+			;;
+		*) fail "Unknown action." ;;
+		esac
 		;;
 	reboot)
 		( sleep 2; reboot ) >/dev/null 2>&1 &

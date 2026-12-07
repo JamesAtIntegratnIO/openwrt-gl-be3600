@@ -1,0 +1,15 @@
+{
+	"admin/system/fwslots": {
+		"title": "Firmware slots",
+		"order": 46,
+		"action": {
+			"type": "view",
+			"path": "travel/slots"
+		},
+		"depends": {
+			"acl": [
+				"travel"
+			]
+		}
+	}
+}

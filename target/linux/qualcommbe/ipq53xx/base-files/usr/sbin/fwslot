@@ -1,0 +1,173 @@
+#!/bin/sh
+# Firmware slots on the GL-BE3600. See /lib/upgrade/gl-be3600-slot.sh.
+
+. /lib/functions.sh
+. /lib/upgrade/common.sh 2>/dev/null
+. /lib/upgrade/nand.sh
+. /lib/upgrade/gl-be3600-slot.sh
+
+HOOKS=/etc/fwslot.d
+WAIT="${FWSLOT_WAIT:-300}"
+
+note() { logger -t fwslot "$*"; echo "$*"; }
+last() { echo "$1 $(date -u +%Y-%m-%dT%H:%M:%SZ) $2" > "$SLOT_STATE"; }
+
+# Version string of a root filesystem ("" = the running one).
+version_of() {
+	local v
+	v="$(sed -n '1s/^\(tag=\)\{0,1\}//p' "$1/etc/travel-release" 2>/dev/null)"
+	[ -n "$v" ] || v="$(sed -n "s/^DISTRIB_REVISION='\(.*\)'/\1/p" "$1/etc/openwrt_release" 2>/dev/null)"
+	echo "$v"
+}
+
+# What is installed in the slot that is not running. Looks into its squashfs
+# read-only, once per boot and per content (cached in /tmp).
+other_version() {	# ubidev rootfs-volume-id
+	local dev="/dev/ubiblock${1#ubi}_$2" made=0 v
+	local cache="/tmp/fwslot.other.$2.$(slot_vol_lebs "$1" "$2").$(cat "/sys/class/ubi/${1}_$2/upd_marker" 2>/dev/null)"
+	[ -s "$cache" ] && { cat "$cache"; return; }
+	slot_mknod "$1" "$2"
+	[ -b "$dev" ] || { ubiblock -c "/dev/${1}_$2" >/dev/null 2>&1 && made=1; }
+	mkdir -p /tmp/fwslot.mnt
+	if mount -t squashfs -o ro "$dev" /tmp/fwslot.mnt 2>/dev/null; then
+		v="$(version_of /tmp/fwslot.mnt)"
+		umount /tmp/fwslot.mnt
+	fi
+	rmdir /tmp/fwslot.mnt 2>/dev/null
+	[ "$made" = 1 ] && ubiblock -r "/dev/${1}_$2" >/dev/null 2>&1
+	rm -f /tmp/fwslot.other.*
+	[ -n "$v" ] && echo "$v" > "$cache"
+	echo "$v"
+}
+
+status() {
+	local cur ubidev st o
+	cur="$(slot_current)"; ubidev="$(slot_ubidev)"; st="$(slot_state)"
+	echo "booted=${cur:-?}"
+	echo "state=$st"
+	if [ -n "$cur" ] && [ -n "$ubidev" ]; then
+		o="$(slot_other "$cur")"; set -- $(slot_ids "$o")
+		if [ -n "$(slot_vol_name "$ubidev" "$1")" ]; then
+			echo "other=$o"
+			echo "other_version=$(other_version "$ubidev" "$2")"
+		else
+			echo "other=none"
+		fi
+	fi
+	echo "pending=$(slot_env_get slot_try)"
+	echo "probed=$(slot_probed && echo 1 || echo 0)"
+	echo "version=$(version_of "")"
+	[ -s "$SLOT_STATE" ] && echo "last=$(cat "$SLOT_STATE")"
+	return 0
+}
+
+# Every radio that is not switched off in the config must have come up: a
+# travel router with dead Wi-Fi is not a firmware worth keeping.
+wifi_ok() {
+	local st r
+	st="$(ubus call network.wireless status 2>/dev/null)" || return 1
+	for r in $(uci -q show wireless | sed -n 's/^wireless\.\([^.=]*\)=wifi-device$/\1/p'); do
+		[ "$(uci -q get wireless."$r".disabled)" = 1 ] && continue
+		[ "$(echo "$st" | jsonfilter -e "@['$r'].up")" = "true" ] || return 1
+	done
+	return 0
+}
+
+# Is this boot good enough to keep? Management must be reachable; extra
+# checks can be dropped into /etc/fwslot.d (each must exit 0).
+healthy() {
+	local up h
+	ubus call system board >/dev/null 2>&1 || return 1
+	up="$(ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@.up')"
+	[ "$up" = "true" ] || return 1
+	pidof dropbear >/dev/null || return 1
+	pidof uhttpd >/dev/null || return 1
+	pidof rpcd >/dev/null || return 1
+	wifi_ok || return 1
+	for h in "$HOOKS"/*; do
+		[ -x "$h" ] || continue
+		"$h" || { note "check $h failed"; return 1; }
+	done
+	return 0
+}
+
+# Run at the end of boot.
+boot() {
+	# U-Boot ran the script, cleared the flag and saved: the env round trip
+	# works on this bootloader. From now on sysupgrade may install slot-wise.
+	if [ "$(slot_env_get slot_tried)" = probe ]; then
+		slot_env_arm 0 1
+		last probe-ok "U-Boot ran the slot script"
+		note "probe passed: U-Boot runs the slot script and saves its environment"
+		return 0
+	fi
+
+	case "$(slot_state)" in
+	trial)
+		local t=0
+		note "trial boot of slot $(slot_current): checking health for up to ${WAIT}s"
+		while [ "$t" -lt "$WAIT" ]; do
+			if healthy; then
+				if slot_commit; then
+					slot_env_arm 0 1
+					last committed "slot $(slot_current)"
+					note "slot $(slot_current) is healthy and now the default"
+					return 0
+				fi
+				note "commit failed"
+				break
+			fi
+			sleep 10; t=$((t + 10))
+		done
+		last failed "slot $(slot_current) unhealthy, went back"
+		note "slot $(slot_current) did not pass; rebooting into the previous firmware"
+		sync
+		reboot
+		;;
+	committed)
+		# A trial was started and we are not on trial. Either it failed
+		# and this is the old slot, or it was committed and the power
+		# went before the flags were cleared.
+		if [ "$(slot_env_get slot_tried)" = 1 ]; then
+			if [ "$(slot_env_get slot_target)" = "$(slot_current)" ]; then
+				slot_env_arm 0 1
+				last committed "slot $(slot_current)"
+			else
+				slot_env_arm 0 1
+				last failed "new firmware did not boot, still on slot $(slot_current)"
+				note "the new firmware did not come up; running the previous one"
+			fi
+		fi
+		;;
+	esac
+	return 0
+}
+
+case "$1" in
+status|"") status ;;
+boot) boot ;;
+healthy) healthy && echo healthy || { echo unhealthy; exit 1; } ;;
+commit)
+	[ "$(slot_state)" = trial ] || { echo "nothing to commit (state $(slot_state))"; exit 0; }
+	slot_commit && slot_env_arm 0 && last committed "slot $(slot_current) (by hand)" && echo committed
+	;;
+probe)
+	# Step one on a new unit: changes nothing but the U-Boot env. The next
+	# boot is a normal one; U-Boot only has to clear the flag and save.
+	slot_env_arm probe && echo "armed: reboot, then 'fwslot status' must show probed=1"
+	;;
+try)
+	# Boot the other slot once; it becomes the default only if it is healthy.
+	[ "$(slot_state)" = committed ] || { echo "no second slot to try (state $(slot_state))"; exit 1; }
+	slot_probed || { echo "run 'fwslot probe' and reboot first"; exit 1; }
+	set -- $(slot_ids "$(slot_other "$(slot_current)")")
+	slot_is_fit "$(slot_ubidev)" "$1" || { echo "the other slot holds no kernel image"; exit 1; }
+	slot_env_arm 1 "" "$(slot_other "$(slot_current)")" &&
+		echo "armed: the other slot boots once on the next reboot"
+	;;
+cancel)
+	slot_env_arm 0 && echo "trial cancelled"
+	;;
+*)
+	echo "usage: fwslot [status|probe|healthy|commit|try|cancel]"; exit 1 ;;
+esac

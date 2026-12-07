@@ -1,0 +1,69 @@
+From: Travel build <noreply@integratn.io>
+Subject: [PATCH] mtd: parsers: qcomsmem: honour "read-only" from the device tree
+
+The SMEM partition table marks nothing read-only, so Linux can write the
+boot chain (SBL, MIBIB, TrustZone, U-Boot) and the radio calibration. The
+"read-only" property on a matching node under the flash's "partitions"
+node was silently ignored: mtd_check_of_node() attaches the node for nvmem
+but never looks at that property.
+
+Look the partition up by label and clear MTD_WRITEABLE when its node has
+"read-only".
+
+---
+--- a/drivers/mtd/parsers/qcomsmempart.c
++++ b/drivers/mtd/parsers/qcomsmempart.c
+@@ -7,6 +7,7 @@
+ 
+ #include <linux/ctype.h>
+ #include <linux/module.h>
++#include <linux/of.h>
+ #include <linux/mtd/mtd.h>
+ #include <linux/mtd/partitions.h>
+ #include <linux/slab.h>
+@@ -54,6 +55,36 @@
+ 	struct smem_flash_pentry pentry[SMEM_FLASH_PTABLE_MAX_PARTS_V4];
+ } __packed __aligned(4);
+ 
++/*
++ * The SMEM table does not say which partitions must never be written from
++ * Linux. Let the board's device tree say so: a child of the flash's
++ * "partitions" node whose label matches and which has "read-only" makes
++ * that partition read-only.
++ */
++static bool qcomsmem_part_is_ro(struct mtd_info *mtd, const char *name)
++{
++	struct device_node *np, *pp;
++	const char *label;
++	bool ro = false;
++
++	np = of_get_child_by_name(mtd_get_of_node(mtd), "partitions");
++	if (!np)
++		return false;
++
++	for_each_child_of_node(np, pp) {
++		if (of_property_read_string(pp, "label", &label))
++			continue;
++		if (strcmp(label, name))
++			continue;
++		ro = of_property_read_bool(pp, "read-only");
++		of_node_put(pp);
++		break;
++	}
++	of_node_put(np);
++
++	return ro;
++}
++
+ static int parse_qcomsmem_part(struct mtd_info *mtd,
+ 			       const struct mtd_partition **pparts,
+ 			       struct mtd_part_parser_data *data)
+@@ -145,6 +176,8 @@
+ 		parts[j].name = name;
+ 		parts[j].offset = (u64)le32_to_cpu(pentry->offset) * mtd->erasesize;
+ 		parts[j].mask_flags = pentry->attr;
++		if (qcomsmem_part_is_ro(mtd, name))
++			parts[j].mask_flags |= MTD_WRITEABLE;
+ 		parts[j].size = (u64)le32_to_cpu(pentry->length) * mtd->erasesize;
+ 		pr_debug("%d: %s offs=0x%08x size=0x%08x attr:0x%08x\n",
+ 			 i, pentry->name, le32_to_cpu(pentry->offset),

@@ -326,6 +326,10 @@ dialog .actions { display:flex; gap:var(--s3); justify-content:flex-end; margin-
 					</select>
 				</div>
 				<div class="sub hidden" id="up-last" style="margin-top:12px"></div>
+				<div id="slots" class="hidden">
+					<div class="row"><div class="grow"><div class="name">Running: <span id="sl-run"></span></div><div class="sub" id="sl-state"></div></div></div>
+					<div class="row"><div class="grow"><div class="name">Other slot: <span id="sl-other"></span></div><div class="sub" id="sl-last"></div></div><button type="button" id="sl-act" class="hidden"></button></div>
+				</div>
 			</div>
 			<form class="card" id="screenform">
 				<h2>Side screen</h2>
@@ -482,7 +486,7 @@ function show(tab) {
 	history.replaceState(null, "", "#" + tab + (DEMO ? "?demo" : ""));
 	if (tab === "wireless") loadQr();
 	if (tab === "vpn") loadAllow();
-	if (tab === "system") loadUpdate();
+	if (tab === "system") { loadUpdate(); loadSlots(); }
 }
 document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => show(b.dataset.tab)));
 
@@ -830,6 +834,37 @@ $("screenform").addEventListener("submit", async (ev) => {
 	toast(r.ok ? "Saved." : r.error);
 	if (r.ok) { $("s-pin").value = ""; delete $("s-bri").dataset.dirty; delete $("s-to").dataset.dirty; }
 });
+/* firmware slots */
+let slots = null;
+function slotName(s) { return s ? "slot " + s.toUpperCase() : "unknown"; }
+function renderSlots() {
+	const s = slots, box = $("slots");
+	if (!s || !s.supported || !s.booted || s.booted === "?") { box.classList.add("hidden"); return; }
+	box.classList.remove("hidden");
+	$("sl-run").textContent = slotName(s.booted) + (s.version ? ", " + s.version : "");
+	$("sl-state").textContent = s.state === "trial" ? "On trial. It is kept once the health check passes; a restart before that goes back."
+		: s.state === "single" ? "Only one slot in use. The next upgrade creates the second."
+		: s.pending === "1" ? "Default. The next restart tries the other slot once." : "Default. This is what the router boots.";
+	const has = s.other && s.other !== "none";
+	$("sl-other").textContent = has ? slotName(s.other) + (s.other_version ? ", " + s.other_version : "") : "empty";
+	const m = (s.last || "").match(/^(\S+)\s+(\S+)/);
+	$("sl-last").textContent = !m ? "" : ({ committed: "Last upgrade was kept", failed: "Last upgrade failed and was rolled back", "probe-ok": "Boot script checked" }[m[1]] || m[1])
+		+ " on " + new Date(m[2]).toLocaleString() + ".";
+	const b = $("sl-act");
+	b.dataset.action = s.state === "trial" ? "commit" : s.pending === "1" ? "cancel" : (s.state === "committed" && s.probed) ? "try" : "";
+	b.textContent = { commit: "Keep this firmware", cancel: "Cancel the trial", try: "Try it" }[b.dataset.action] || "";
+	b.classList.toggle("hidden", !b.dataset.action);
+}
+async function loadSlots() {
+	try { slots = await call("slot_status"); renderSlots(); } catch (e) { /* older firmware: no slots */ }
+}
+$("sl-act").addEventListener("click", async () => {
+	const a = $("sl-act").dataset.action;
+	if (a === "try" && !await ask("Try the other firmware?", "The router restarts into " + slotName(slots.other) + " once. If it comes up healthy it becomes the default; if not, the next restart is back on " + slotName(slots.booted) + ".", "Restart into it")) return;
+	const r = await call("slot_action", { action: a });
+	toast(r.ok ? (a === "try" ? "Restarting into the other slot…" : "Done.") : r.error);
+	loadSlots();
+});
 $("reboot").addEventListener("click", async () => {
 	if (!await ask("Restart the router?", "Everyone loses the connection for about a minute.", "Restart")) return;
 	await call("reboot");
@@ -850,6 +885,7 @@ async function loadQr() {
 
 /* --- demo data for previews (?demo), never used on the router ------------ */
 function demo(method) {
+	if (method === "slot_status") return { supported: true, booted: "b", state: "committed", other: "a", other_version: "travel-20261201-93a92b3", pending: "", probed: true, version: "travel-20261207-e236d12", last: "committed 2026-12-07T18:10:19Z slot b" };
 	if (method.startsWith("update_")) return { tag: "travel-2026.12.07-bbbebcf", built: 1796650000, path: "full", key: true, phase: "available",
 		remote_tag: "travel-2026.12.09-1a2b3c4", checked: 1796700000, now: 1796711000, error: "", auto: "home", home: "HomeWiFi",
 		uplink: "Marriott_Guest", at_home: false, last_result: "ok", last_tag: "travel-2026.12.07-bbbebcf", last_at: 1796660000, last_detail: "", pending: false };

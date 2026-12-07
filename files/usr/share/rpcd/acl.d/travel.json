@@ -8,6 +8,7 @@
 					"scan",
 					"qr",
 					"allow_list",
+					"slot_status",
 					"update_status"
 				]
 			}
@@ -24,6 +25,7 @@
 					"lists_update",
 					"allow_add",
 					"allow_del",
+					"slot_action",
 					"reboot",
 					"update_check",
 					"update_install",
