@@ -54,12 +54,6 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
-          sudo docker image prune -af >/dev/null || true
-          df -h /
-
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref || github.sha }}
@@ -93,6 +87,13 @@ jobs:
           # revision string stays that of the full build on the fast path)
           mkdir -p files/etc
           echo "${{ steps.plan.outputs.stamp }} $m" > files/etc/travel-release
+
+      - name: Free disk space
+        if: steps.mode.outputs.fast != 'true'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo docker image prune -af >/dev/null || true
+          df -h /
 
       - name: Kernel patches apply
         if: steps.mode.outputs.fast != 'true'
