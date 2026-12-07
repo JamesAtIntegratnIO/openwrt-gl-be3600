@@ -29,6 +29,41 @@ find_sta() {	# section name of the saved uplink with SSID $1
 	return 1
 }
 
+# One radio's neighbours as "dBm|open or locked|radio|ssid" lines.
+scan_radio() {
+	local radio="$1" ifn="$2" out phy tmpif="scan${1#radio}"
+
+	out="$(iwinfo "$ifn" scan 2>/dev/null | awk -v radio="$radio" '
+		/ESSID: "/ { s = $0; sub(/^[^"]*"/, "", s); sub(/"$/, "", s); ssid = s }
+		/Signal: -/ { for (i = 1; i < NF; i++) if ($i == "Signal:") sig = $(i + 1) }
+		/Encryption:/ {
+			if (ssid != "") print sig "|" ($2 == "none" ? "open" : "locked") "|" radio "|" ssid
+			ssid = ""
+		}')"
+	if [ -n "$out" ]; then
+		echo "$out"
+		return
+	fi
+	# The 5 GHz radio (QCN6432) refuses to scan from its AP interface
+	# ("Resource busy"); a short-lived station interface on the same phy works.
+	phy="$(iw dev "$ifn" info 2>/dev/null | sed -n 's/.*wiphy \([0-9]*\).*/phy\1/p')"
+	[ -n "$phy" ] || return
+	iw phy "$phy" interface add "$tmpif" type managed 2>/dev/null || return
+	ip link set "$tmpif" up 2>/dev/null
+	iw dev "$tmpif" scan 2>/dev/null | awk -v radio="$radio" '
+		function flush() {
+			if (ssid != "") print sig "|" (sec ? "locked" : "open") "|" radio "|" ssid
+			ssid = ""; sec = 0
+		}
+		/^BSS / { flush() }
+		/^\tsignal: / { sig = int($2) }
+		/^\tSSID: / { ssid = $0; sub(/^\tSSID: /, "", ssid) }
+		/^\tcapability: .*Privacy/ || /^\t(RSN|WPA):/ { sec = 1 }
+		END { flush() }'
+	ip link set "$tmpif" down 2>/dev/null
+	iw dev "$tmpif" del 2>/dev/null
+}
+
 scan() {
 	local radio ifn s cur dev tmp="$SCAN.$$"
 
@@ -44,13 +79,7 @@ scan() {
 	for radio in $(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-device$/\1/p"); do
 		ifn="$(ubus call network.wireless status 2>/dev/null | jsonfilter -e "@.$radio.interfaces[0].ifname")"
 		[ -n "$ifn" ] || continue
-		iwinfo "$ifn" scan 2>/dev/null | awk -v radio="$radio" '
-			/ESSID: "/ { s = $0; sub(/^[^"]*"/, "", s); sub(/"$/, "", s); ssid = s }
-			/Signal: -/ { for (i = 1; i < NF; i++) if ($i == "Signal:") sig = $(i + 1) }
-			/Encryption:/ {
-				if (ssid != "") print sig "|" ($2 == "none" ? "open" : "locked") "|" radio "|" ssid
-				ssid = ""
-			}'
+		scan_radio "$radio" "$ifn"
 	done | sort -t'|' -k1,1nr | CUR="$cur" awk -v savedf="$tmp.saved" -v ownf="$tmp.own" '
 		BEGIN {
 			while ((getline l < savedf) > 0) saved[l] = 1
