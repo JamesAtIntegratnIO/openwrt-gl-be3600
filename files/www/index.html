@@ -160,7 +160,8 @@ async function paint() {
 		$("s-chips").replaceChildren(
 			span("chip " + (s.tunnel === "home" ? "on" : s.mode === "on" ? "warn" : ""), s.mode === "on" ? "Home tunnel on" : "Home tunnel off"),
 			span("chip " + (s.banip ? "on" : "warn"), s.banip ? "Attackers blocked" : "Attacker blocking off"),
-			span("chip " + (s.adblock ? "on" : "warn"), s.adblock ? "Ads blocked" : "Ad blocking off"));
+			span("chip " + (s.adblock ? "on" : "warn"), s.adblock ? "Ads blocked" : "Ad blocking off"),
+			s.update ? span("chip warn", "Update ready") : "");
 	} catch (e) {
 		$("status").className = "panel status";
 		$("s-big").textContent = "Status not recorded"; $("s-why").textContent = "The router did not answer. The pages below still open.";

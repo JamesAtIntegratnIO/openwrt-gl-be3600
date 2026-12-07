@@ -184,6 +184,10 @@ grep -q 'home-tunnel guard' /etc/crontabs/root || \
 	echo '* * * * * /usr/bin/home-tunnel guard >/dev/null 2>&1' >> /etc/crontabs/root
 grep -q 'travel-lists' /etc/crontabs/root || \
 	echo '7,22,37,52 * * * * /usr/libexec/travel-lists >/dev/null 2>&1' >> /etc/crontabs/root
+# firmware self-update: daily check; installs by itself only where allowed
+grep -q 'travel-update' /etc/crontabs/root || \
+	echo '41 * * * * /usr/libexec/travel-update auto >/dev/null 2>&1' >> /etc/crontabs/root
+[ -x /etc/init.d/travel-update-health ] && /etc/init.d/travel-update-health enable
 
 uci commit
 exit 0

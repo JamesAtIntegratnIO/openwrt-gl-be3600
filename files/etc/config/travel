@@ -1,0 +1,4 @@
+# Firmware self-update (travel page, System). auto: off | home.
+# home: the uplink names that count as home; set from the page.
+config update 'update'
+	option auto 'off'

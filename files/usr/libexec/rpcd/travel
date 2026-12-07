@@ -136,6 +136,24 @@ summary() {
 	json_add_string name "$(/usr/libexec/slate-panel-status wifi 2>/dev/null | sed -n 's/^ssid=//p')"
 	json_add_boolean banip "$([ "$(uci -q get banip.global.ban_enabled)" = 1 ] && echo 1 || echo 0)"
 	json_add_boolean adblock "$([ "$(uci -q get adblock.global.adb_enabled)" = 1 ] && echo 1 || echo 0)"
+	json_add_boolean update "$(grep -qx 'phase=available' /tmp/travel-update/state 2>/dev/null && echo 1 || echo 0)"
+	json_dump
+}
+
+update_status() {
+	local k v
+
+	json_init
+	while IFS='=' read -r k v; do
+		case "$k" in
+		built|checked|last_at) json_add_int "$k" "${v:-0}" ;;
+		key|at_home|pending) json_add_boolean "$k" "${v:-0}" ;;
+		?*) json_add_string "$k" "$v" ;;
+		esac
+	done <<-EOT
+		$(/usr/libexec/travel-update status 2>/dev/null)
+	EOT
+	json_add_int now "$(date +%s)"
 	json_dump
 }
 
@@ -214,7 +232,7 @@ fail() { json_init; json_add_boolean ok 0; json_add_string error "$1"; json_dump
 
 case "$1" in
 list)
-	echo '{"summary":{},"status":{},"scan":{},"qr":{},"join":{"ssid":"s","radio":"s","key":"s","mac":"s"},"forget":{"ssid":"s"},"tunnel":{"on":true},"wifi_set":{"ssid":"s","key":"s","off":"s","security":"s"},"protect_set":{"banip":true,"adblock":true},"lists_update":{},"allow_list":{},"allow_add":{"site":"s"},"allow_del":{"site":"s"},"screen_set":{"brightness":1,"pin":"s","timeout":1},"slot_status":{},"slot_action":{"action":"s"},"reboot":{}}'
+	echo '{"summary":{},"update_status":{},"update_check":{},"update_install":{},"update_set":{"auto":"s","home":"s"},"status":{},"scan":{},"qr":{},"join":{"ssid":"s","radio":"s","key":"s","mac":"s"},"forget":{"ssid":"s"},"tunnel":{"on":true},"wifi_set":{"ssid":"s","key":"s","off":"s","security":"s"},"protect_set":{"banip":true,"adblock":true},"lists_update":{},"allow_list":{},"allow_add":{"site":"s"},"allow_del":{"site":"s"},"screen_set":{"brightness":1,"pin":"s","timeout":1},"slot_status":{},"slot_action":{"action":"s"},"reboot":{}}'
 	;;
 call)
 	input="$(cat)"
@@ -411,6 +429,39 @@ call)
 	reboot)
 		( sleep 2; reboot ) >/dev/null 2>&1 &
 		ok
+		;;
+	update_status)
+		update_status
+		;;
+	update_check)
+		/usr/libexec/travel-update check >/dev/null 2>&1
+		update_status
+		;;
+	update_install)
+		# download, verify, flash; the page follows the phase in update_status
+		( /usr/libexec/travel-update fetch && sleep 2 && /usr/libexec/travel-update install ) >/dev/null 2>&1 &
+		ok
+		;;
+	update_set)
+		json_load "$input"; json_get_vars auto home
+		[ -f /etc/config/travel ] || touch /etc/config/travel
+		uci -q get travel.update >/dev/null || uci set travel.update=update
+		case "$auto" in
+		off|home) uci set travel.update.auto="$auto" ;;
+		'') ;;
+		*) fail "auto is off or home"; exit 0 ;;
+		esac
+		case "$home" in
+		here)	# the network the router is on right now counts as home
+			here="$(/usr/libexec/slate-panel-status 2>/dev/null | sed -n 's/^uplink=//p')"
+			[ -n "$here" ] || { fail "The router is not on a network right now."; exit 0; }
+			uci -q del_list travel.update.home="$here"; uci add_list travel.update.home="$here" ;;
+		clear)	uci -q delete travel.update.home ;;
+		'') ;;
+		*) fail "home is here or clear"; exit 0 ;;
+		esac
+		uci commit travel
+		update_status
 		;;
 	esac
 	;;

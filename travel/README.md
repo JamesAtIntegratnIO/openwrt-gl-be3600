@@ -1,5 +1,8 @@
 # Travel-router build of the GL-BE3600 port
 
+Full list of every customization, with code links and notes for porting to
+another GL.iNet model: [CUSTOMIZATIONS.md](CUSTOMIZATIONS.md).
+
 This fork adds three things to fivefold3's OpenWrt port for the Slate 7:
 
 1. **A travel image**: the port's extended config plus `travel/travel.config`
@@ -8,8 +11,16 @@ This fork adds three things to fivefold3's OpenWrt port for the Slate 7:
 2. **A weekly security sync** (`.github/workflows/travel-sync.yml`,
    `scripts/travel/sync-upstream.sh`): merges official OpenWrt, bumps the
    package feeds, builds, and opens a PR only when the build passes.
-3. **CI builds** (`.github/workflows/travel-build.yml`) for every PR. The image
-   is the `travel-image` artifact of the run.
+3. **CI builds** (`.github/workflows/travel-build.yml`) for every PR and every
+   push to the default branch. A default-branch build is published under
+   [Releases](../../../releases/latest) (tag `travel-<date>-<commit>`); a PR or
+   sync build is only the `travel-image` artifact of its run.
+   A full build (about 75 min) also caches an ImageBuilder with every package
+   it compiled. A later commit that differs only under `files/` or in docs
+   reuses it and just repacks the image (minutes, nothing compiled); anything
+   else, including the weekly sync, builds in full. `/etc/travel-release` in
+   the image names the commit and the path (`full` or `fast`). To force a
+   full build: Actions, Travel image build, Run workflow, tick `full`.
 
 ## What the sync covers and what it cannot
 
@@ -83,3 +94,23 @@ module for module against the python `qrcode` library.
 - Actions tab: enable workflows (GitHub disables them on new forks).
 - Settings > Actions > General: tick "Allow GitHub Actions to create and
   approve pull requests" so the weekly sync can open its PR.
+
+## Self-update
+
+`/usr/libexec/travel-update` (travel page, System, Firmware). Once a day, with
+real internet, the router reads `travel-release.txt` of the latest release and
+compares its `built` time with `/etc/travel-release`. Installing is one tap; by
+itself it installs only if `travel.update.auto` is `home`, the uplink is one of
+`travel.update.home`, and no Wi-Fi client is connected.
+
+Nothing is flashed unless all of these hold: `sha256sums.txt` verifies against
+`/etc/travel/update.pub` (CI signs with the `TRAVEL_SIGN_KEY` Actions secret,
+the only copy of the private key), the image's checksum is in that signed
+list, the signed release is newer than the running one, and `sysupgrade -T`
+accepts it. After the restart `/etc/init.d/travel-update-health` records
+whether LAN, Wi-Fi, DNS, firewall, Tailscale and the page service came back.
+
+The router has one firmware slot. A release that does not boot is recovered
+from the U-Boot page with a cable, which is why it never installs by itself
+away from home. If the signing key is lost: make a new pair, replace
+`files/etc/travel/update.pub`, and flash that release once by hand.
