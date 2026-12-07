@@ -81,10 +81,18 @@ fi
 echo "uplink=$uplink"
 echo "bars=$bars"
 
+# Count Wi-Fi clients on our access points from hostapd's ubus objects. (The
+# old iwinfo "Mode:" match was greedy, read "HT Mode: EHT80" and counted nobody.)
 n=0
-for d in $(iwinfo 2>/dev/null | sed -n 's/^\([^ ]*\) *ESSID.*/\1/p'); do
-	[ "$(iwinfo "$d" info 2>/dev/null | sed -n 's/.*Mode: \([A-Za-z]*\).*/\1/p')" = Master ] || continue
-	c=$(iwinfo "$d" assoclist 2>/dev/null | grep -c dBm)
+objs="$(ubus list 'hostapd.*' 2>/dev/null)"
+for o in $objs; do
+	c=$(ubus call "$o" get_clients 2>/dev/null | jsonfilter -e '@.clients[*].assoc' 2>/dev/null | grep -c true)
 	n=$((n + c))
 done
+if [ -z "$objs" ]; then
+	for d in $(iw dev 2>/dev/null | awk '$1 == "Interface" {i = $2} $1 == "type" && $2 == "AP" {print i}'); do
+		c=$(iw dev "$d" station dump 2>/dev/null | grep -c '^Station')
+		n=$((n + c))
+	done
+fi
 echo "clients=$n"
