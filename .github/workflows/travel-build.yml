@@ -43,12 +43,36 @@ on:
 permissions:
   contents: read
 
+# A PR's newer push replaces its running build. Default-branch builds are
+# never cut off (each one publishes a release); they run one after another.
 concurrency:
   group: travel-build-${{ inputs.ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Releases must come out in commit order: the router treats the release
+  # built last as the newest. A default-branch build that waited in the queue
+  # until a newer merge replaced its commit as the branch tip does nothing.
+  gate:
+    runs-on: ubuntu-24.04
+    outputs:
+      run: ${{ steps.tip.outputs.run }}
+    steps:
+      - id: tip
+        run: |
+          run=true
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            tip=$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_REF" | cut -f1)
+            if [ -n "$tip" ] && [ "$tip" != "$GITHUB_SHA" ]; then
+              run=false
+              echo "::notice::$GITHUB_SHA is no longer the tip of $GITHUB_REF_NAME ($tip is); the newer commit's build publishes the release."
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     permissions:
