@@ -1,0 +1,88 @@
+#!/bin/sh
+# home-tunnel: the "one tap" switch for TravelAndChill.
+#   on      all traffic exits at home through the Tailscale exit node,
+#           DNS goes to the UDM (192.168.0.1) so *.integratn.tech resolves
+#   off     "portal mode": internet straight out the hotel uplink, uplink DNS,
+#           home subnets still reachable through Tailscale subnet routes
+#   status  print what is active
+#   guard   run from cron each minute: if the hotel network overlaps a home
+#           route (e.g. hotel is 192.168.1.x or 10.0.x), stop accepting home
+#           routes so the uplink keeps working; restore them when it no longer
+#           overlaps.
+# Settings: /etc/home-tunnel.conf (EXIT_NODE=, HOME_DNS=, HOME_ROUTES=)
+
+CONF=/etc/home-tunnel.conf
+STATE=/etc/home-tunnel.state
+EXIT_NODE=ubuntu-test
+HOME_DNS=192.168.0.1
+# routes ubuntu-test advertises (keep in sync with the tailnet)
+HOME_ROUTES="10.0.0.0/9 192.168.0.0/24 192.168.1.0/24 192.168.8.0/23"
+[ -r "$CONF" ] && . "$CONF"
+
+log() { logger -t home-tunnel "$*"; echo "$*"; }
+
+dns_home() {
+	uci -q set dhcp.@dnsmasq[0].noresolv='1'
+	uci -q delete dhcp.@dnsmasq[0].server
+	uci -q add_list dhcp.@dnsmasq[0].server="$HOME_DNS"
+	uci commit dhcp; /etc/init.d/dnsmasq reload
+}
+
+dns_uplink() {
+	uci -q set dhcp.@dnsmasq[0].noresolv='0'
+	uci -q delete dhcp.@dnsmasq[0].server
+	uci commit dhcp; /etc/init.d/dnsmasq reload
+}
+
+# 0 if the uplink's own subnet overlaps any home route
+uplink_collides() {
+	{
+		ip -4 route show table main proto kernel scope link | awk '{print "U", $1}'
+		for r in $HOME_ROUTES; do echo "T $r"; done
+	} | awk '
+	function ip2n(s,  a) { split(s, a, "."); return ((a[1]*256 + a[2])*256 + a[3])*256 + a[4] }
+	function lo(c,  p, b) { split(c, p, "/"); b = (p[2] == "" ? 32 : p[2]); return int(ip2n(p[1]) / 2^(32-b)) * 2^(32-b) }
+	function hi(c,  p, b) { split(c, p, "/"); b = (p[2] == "" ? 32 : p[2]); return lo(c) + 2^(32-b) - 1 }
+	$1 == "U" && $2 !~ /^192\.168\.111\./ && $2 !~ /^100\.64\./ { u[++nu] = $2 }
+	$1 == "T" { t[++nt] = $2 }
+	END { for (i = 1; i <= nu; i++) for (j = 1; j <= nt; j++)
+		if (lo(u[i]) <= hi(t[j]) && lo(t[j]) <= hi(u[i])) { print u[i] " overlaps " t[j]; found = 1 }
+		exit(found ? 0 : 1) }'
+}
+
+case "$1" in
+on)
+	tailscale set --accept-routes=true --exit-node="$EXIT_NODE" --exit-node-allow-lan-access=true || exit 1
+	echo on > "$STATE"
+	dns_home
+	log "home tunnel ON via $EXIT_NODE"
+	;;
+off)
+	tailscale set --exit-node= || exit 1
+	echo off > "$STATE"
+	dns_uplink
+	log "portal mode: tunnel OFF, hotel internet direct"
+	;;
+status)
+	echo "mode: $(cat "$STATE" 2>/dev/null || echo unset)"
+	tailscale status --peers=false 2>&1 | head -5
+	tailscale exit-node list 2>/dev/null | grep -i "selected" || true
+	uplink_collides && echo "WARNING: hotel subnet overlaps a home route (home routes paused)"
+	;;
+guard)
+	pidof tailscaled >/dev/null || exit 0
+	if out="$(uplink_collides)"; then
+		tailscale set --accept-routes=false
+		[ "$(cat "$STATE" 2>/dev/null)" = on ] && dns_uplink
+		touch /tmp/home-tunnel.collision
+		log "route collision ($out): home subnet routes paused"
+	elif [ -f /tmp/home-tunnel.collision ]; then
+		rm -f /tmp/home-tunnel.collision
+		tailscale set --accept-routes=true
+		[ "$(cat "$STATE" 2>/dev/null)" = on ] && dns_home
+		log "no collision any more: home subnet routes restored"
+	fi
+	;;
+*)
+	echo "usage: home-tunnel on|off|status|guard" >&2; exit 2 ;;
+esac

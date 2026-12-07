@@ -1,0 +1,56 @@
+#!/bin/sh
+# Feeds /usr/bin/slate-panel.
+#   (no args)  tunnel=home|off|down|paused, uplink=..., clients=N
+#   wifi       ssid=... and key=... of the first enabled AP on the lan network
+
+if [ "$1" = wifi ]; then
+	for s in $(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-iface$/\1/p"); do
+		[ "$(uci -q get wireless."$s".mode)" = ap ] || continue
+		[ "$(uci -q get wireless."$s".network)" = lan ] || continue
+		[ "$(uci -q get wireless."$s".disabled)" = 1 ] && continue
+		key="$(uci -q get wireless."$s".key)"
+		[ -n "$key" ] || continue
+		echo "ssid=$(uci -q get wireless."$s".ssid)"
+		echo "key=$key"
+		exit 0
+	done
+	exit 1
+fi
+
+mode="$(cat /etc/home-tunnel.state 2>/dev/null)"
+if [ -f /tmp/home-tunnel.collision ]; then
+	tunnel=paused
+elif [ "$mode" = on ]; then
+	# "home" only while the tailnet is up and an exit node is really in use
+	if timeout 3 tailscale status --json 2>/dev/null | grep -q '"ExitNode": *true'; then
+		tunnel=home
+	else
+		tunnel=down
+	fi
+else
+	tunnel=off
+fi
+echo "tunnel=$tunnel"
+
+uplink=none
+dev="$(ip -4 route show default 2>/dev/null | awk '$0 !~ /tailscale/ {for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')"
+if [ -n "$dev" ]; then
+	ssid="$(iwinfo "$dev" info 2>/dev/null | sed -n 's/.*ESSID: "\(.*\)"$/\1/p')"
+	if [ -n "$ssid" ]; then
+		uplink="$ssid (wifi)"
+	else
+		case "$dev" in
+		usb*|wwan*|eth1*) uplink="$dev (tether)" ;;
+		*) uplink="$dev (wired)" ;;
+		esac
+	fi
+fi
+echo "uplink=$uplink"
+
+n=0
+for d in $(iwinfo 2>/dev/null | sed -n 's/^\([^ ]*\) *ESSID.*/\1/p'); do
+	[ "$(iwinfo "$d" info 2>/dev/null | sed -n 's/.*Mode: \([A-Za-z]*\).*/\1/p')" = Master ] || continue
+	c=$(iwinfo "$d" assoclist 2>/dev/null | grep -c dBm)
+	n=$((n + c))
+done
+echo "clients=$n"

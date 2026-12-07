@@ -1,0 +1,4 @@
+/etc/home-tunnel.state
+/etc/home-tunnel.conf
+/etc/slate-panel.pin
+/etc/tailscale/

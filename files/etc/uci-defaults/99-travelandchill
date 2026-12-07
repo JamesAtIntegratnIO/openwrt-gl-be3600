@@ -1,0 +1,83 @@
+#!/bin/sh
+# TravelAndChill: first-boot config for the GL-BE3600 on community OpenWrt.
+# Runs once (uci-defaults). Holds NO secrets: the private SSID, its key, the
+# root password and the Tailscale login are set afterwards by
+# /usr/bin/travel-firstboot (the radios are not detected yet when this runs).
+
+# --- LAN: travel subnet that overlaps nothing at home ---------------------
+uci -q batch <<'EOF'
+set system.@system[0].hostname='travelandchill'
+set network.lan.ipaddr='192.168.111.1'
+set network.lan.netmask='255.255.255.0'
+set dhcp.lan.start='100'
+set dhcp.lan.limit='100'
+EOF
+
+# --- Wi-Fi uplink interface used by travelmate (hotel / phone hotspot) ----
+uci -q batch <<'EOF'
+set network.trm_wwan=interface
+set network.trm_wwan.proto='dhcp'
+set network.trm_wwan.metric='100'
+EOF
+WAN_ZONE="$(uci show firewall | sed -n "s/^firewall\.\(@zone\[[0-9]*\]\)\.name='wan'$/\1/p")"
+uci -q del_list firewall."$WAN_ZONE".network='trm_wwan'
+uci -q add_list firewall."$WAN_ZONE".network='trm_wwan'
+
+uci -q batch <<'EOF'
+set travelmate.global.trm_enabled='1'
+set travelmate.global.trm_captive='1'
+set travelmate.global.trm_proactive='1'
+set travelmate.global.trm_netcheck='1'
+set travelmate.global.trm_autoadd='0'
+EOF
+
+# --- Tailscale zone: LAN -> home allowed, nothing from the tailnet in -------
+uci -q delete firewall.tailscale
+uci -q delete firewall.lan_tailscale
+uci -q batch <<'EOF'
+set firewall.tailscale=zone
+set firewall.tailscale.name='tailscale'
+add_list firewall.tailscale.device='tailscale0'
+set firewall.tailscale.input='REJECT'
+set firewall.tailscale.output='ACCEPT'
+set firewall.tailscale.forward='REJECT'
+set firewall.tailscale.masq='1'
+set firewall.tailscale.mtu_fix='1'
+set firewall.lan_tailscale=forwarding
+set firewall.lan_tailscale.src='lan'
+set firewall.lan_tailscale.dest='tailscale'
+EOF
+
+# --- Tailscale daemon: no log upload ------------------------------------
+# (the package init already exports TS_NO_LOGS_NO_SUPPORT=true)
+uci -q set tailscale.settings.fw_mode='nftables'
+
+# --- Admin surfaces only on the travel LAN -------------------------------
+uci -q set dropbear.@dropbear[0].Interface='lan'
+uci -q delete uhttpd.main.listen_http
+uci -q add_list uhttpd.main.listen_http='192.168.111.1:80'
+uci -q delete uhttpd.main.listen_https
+uci -q add_list uhttpd.main.listen_https='192.168.111.1:443'
+uci -q set uhttpd.main.redirect_https='1'
+
+# --- One-tap buttons (LuCI > System > Custom Commands) ---------------------
+for c in tunnel_on tunnel_off tunnel_status; do uci -q delete luci."$c"; done
+uci -q batch <<'EOF'
+set luci.tunnel_on=command
+set luci.tunnel_on.name='Home tunnel ON (all traffic via home)'
+set luci.tunnel_on.command='/usr/bin/home-tunnel on'
+set luci.tunnel_off=command
+set luci.tunnel_off.name='Portal mode (tunnel OFF, use hotel internet)'
+set luci.tunnel_off.command='/usr/bin/home-tunnel off'
+set luci.tunnel_status=command
+set luci.tunnel_status.name='Tunnel status'
+set luci.tunnel_status.command='/usr/bin/home-tunnel status'
+EOF
+
+# --- Route-collision guard every minute -----------------------------------
+touch /etc/crontabs/root
+grep -q 'home-tunnel guard' /etc/crontabs/root || \
+	echo '* * * * * /usr/bin/home-tunnel guard >/dev/null 2>&1' >> /etc/crontabs/root
+
+uci commit
+exit 0
