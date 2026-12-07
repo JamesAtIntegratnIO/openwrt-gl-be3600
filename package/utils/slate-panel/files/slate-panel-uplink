@@ -39,9 +39,11 @@ scan_radio() {
 	[ -f "/tmp/slate-panel.iwscan.$radio" ] ||
 	out="$(iwinfo "$ifn" scan 2>/dev/null | awk -v radio="$radio" '
 		/ESSID: "/ { s = $0; sub(/^[^"]*"/, "", s); sub(/"$/, "", s); ssid = s }
+		/Channel: / { for (i = 1; i < NF; i++) if ($i == "Channel:") ch = $(i + 1) + 0 }
 		/Signal: -/ { for (i = 1; i < NF; i++) if ($i == "Signal:") sig = $(i + 1) }
 		/Encryption:/ {
-			if (ssid != "") print sig "|" ($2 == "none" ? "open" : "locked") "|" radio "|" ssid
+			kind = ch <= 14 ? "b" : (ch >= 52 && ch <= 144) ? "d" : "a"
+			if (ssid != "") print sig "|" ($2 == "none" ? "open" : "locked") "|" radio "|" kind "|" ssid
 			ssid = ""
 		}')"
 	if [ -n "$out" ]; then
@@ -62,10 +64,12 @@ scan_radio() {
 	done
 	echo "$raw" | awk -v radio="$radio" '
 		function flush() {
-			if (ssid != "") print sig "|" (sec ? "locked" : "open") "|" radio "|" ssid
+			kind = freq < 3000 ? "b" : (freq >= 5250 && freq <= 5730) ? "d" : "a"
+			if (ssid != "") print sig "|" (sec ? "locked" : "open") "|" radio "|" kind "|" ssid
 			ssid = ""; sec = 0
 		}
 		/^BSS / { flush() }
+		/^\tfreq: / { freq = int($2) }
 		/^\tsignal: / { sig = int($2) }
 		/^\tSSID: / { ssid = $0; sub(/^\tSSID: /, "", ssid) }
 		/^\tcapability: .*Privacy/ || /^\t(RSN|WPA):/ { sec = 1 }
@@ -90,23 +94,41 @@ scan() {
 		ifn="$(ubus call network.wireless status 2>/dev/null | jsonfilter -e "@.$radio.interfaces[0].ifname")"
 		[ -n "$ifn" ] || continue
 		scan_radio "$radio" "$ifn"
-	done | sort -t'|' -k1,1nr | CUR="$cur" awk -v savedf="$tmp.saved" -v ownf="$tmp.own" '
+	done | sort -t'|' -k1,1nr | CUR="$cur" awk -v savedf="$tmp.saved" -v ownf="$tmp.own" -v dfsf="$tmp.dfs" '
 		BEGIN {
 			while ((getline l < savedf) > 0) saved[l] = 1
 			while ((getline l < ownf) > 0) own[l] = 1
 		}
+		# Input is strongest first: sig|enc|radio|kind|ssid, kind a = 5 GHz,
+		# b = 2.4 GHz, d = 5 GHz on a radar (DFS) channel. A network heard on
+		# several radios is joined on the best kind: solid 5 GHz, then 2.4 GHz,
+		# then weak 5 GHz, and a radar channel only when nothing else exists
+		# (our own access point cannot follow the uplink onto a radar channel).
 		{
 			p = index($0, "|"); sig = substr($0, 1, p - 1) + 0; r = substr($0, p + 1)
-			p = index(r, "|"); flag = substr(r, 1, p - 1); r = substr(r, p + 1)
-			p = index(r, "|"); radio = substr(r, 1, p - 1); ssid = substr(r, p + 1)
-			if (ssid in seen || ssid in own) next
-			seen[ssid] = 1
-			if (ssid == ENVIRON["CUR"]) flag = "inuse"
-			else if (ssid in saved) flag = "saved"
-			bars = sig >= -55 ? 4 : sig >= -67 ? 3 : sig >= -75 ? 2 : sig >= -85 ? 1 : 0
-			print bars "|" flag "|" radio "|" ssid
+			p = index(r, "|"); enc = substr(r, 1, p - 1); r = substr(r, p + 1)
+			p = index(r, "|"); radio = substr(r, 1, p - 1); r = substr(r, p + 1)
+			p = index(r, "|"); kind = substr(r, 1, p - 1); ssid = substr(r, p + 1)
+			if (ssid in own) next
+			score = kind == "d" ? 0 : kind == "b" ? 2 : sig >= -72 ? 3 : 1
+			if (!(ssid in best)) { order[++n] = ssid; top[ssid] = sig }
+			if (!(ssid in best) || score > best[ssid]) {
+				best[ssid] = score; bradio[ssid] = radio; benc[ssid] = enc; bkind[ssid] = kind
+			}
+		}
+		END {
+			for (i = 1; i <= n; i++) {
+				ssid = order[i]; sig = top[ssid]; flag = benc[ssid]
+				if (ssid == ENVIRON["CUR"]) flag = "inuse"
+				else if (ssid in saved) flag = "saved"
+				bars = sig >= -55 ? 4 : sig >= -67 ? 3 : sig >= -75 ? 2 : sig >= -85 ? 1 : 0
+				print bars "|" flag "|" bradio[ssid] "|" ssid
+				if (bkind[ssid] == "d") print bradio[ssid] "|" ssid > dfsf
+			}
 		}' > "$tmp"
 	rm -f "$tmp.saved" "$tmp.own"
+	[ -f "$tmp.dfs" ] || : > "$tmp.dfs"
+	mv "$tmp.dfs" "$SCAN.dfs"
 	mv "$tmp" "$SCAN"
 }
 
@@ -145,6 +167,32 @@ set_uplink() {	# radio, ssid, mac ("" removes a stored one)
 	uci commit travelmate
 }
 
+# Our access point shares the radio (and so the channel) with the uplink. It
+# cannot run on a radar channel with this driver, and trying takes the uplink
+# down with it. So while a radar-channel uplink is the choice, the access point
+# on that radio is switched off (the other band keeps serving), and switched
+# back on when a different uplink is chosen there or the network is forgotten.
+ap_on_radio() {	# radio, 0|1 (disabled value)
+	local s
+
+	for s in $(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-iface$/\1/p"); do
+		[ "$(uci -q get wireless."$s".mode)" = ap ] || continue
+		[ "$(uci -q get wireless."$s".device)" = "$1" ] || continue
+		uci set wireless."$s".disabled="$2"
+	done
+}
+
+ap_for_uplink() {	# radio, ssid
+	if grep -qxF "$1|$2" "$SCAN.dfs" 2>/dev/null; then
+		ap_on_radio "$1" 1
+		: > "/etc/slate-panel.apoff.$1"
+		logger -t slate-panel "uplink '$2' is on a radar channel: access point on $1 off while it is used"
+	elif [ -f "/etc/slate-panel.apoff.$1" ]; then
+		ap_on_radio "$1" 0
+		rm -f "/etc/slate-panel.apoff.$1"
+	fi
+}
+
 add() {	# radio, key, ssid, [mac]
 	local radio="$1" key="$2" ssid="$3" mac="$4" s
 
@@ -178,6 +226,7 @@ add() {	# radio, key, ssid, [mac]
 		uci set wireless."$s".encryption='none'
 		uci -q delete wireless."$s".key
 	fi
+	ap_for_uplink "$radio" "$ssid"
 	uci commit wireless
 	set_uplink "$radio" "$ssid" "$mac"
 	/etc/init.d/travelmate restart
@@ -195,9 +244,9 @@ join)
 	case "$flag" in
 	open) add "$radio" "" "$ssid" ;;
 	saved|inuse)
-		s="$(find_sta "$ssid")" && set_uplink "$(uci -q get wireless."$s".device)" "$ssid" \
-			"$(u="$(trm_uplink "$(uci -q get wireless."$s".device)" "$ssid")" && uci -q get travelmate."$u".macaddr)"
-		/etc/init.d/travelmate restart
+		mac=""
+		u="$(trm_uplink "$radio" "$ssid")" && mac="$(uci -q get travelmate."$u".macaddr)"
+		add "$radio" "" "$ssid" "$mac"
 		;;
 	*) exit 1 ;;
 	esac
@@ -213,6 +262,11 @@ forget)
 		uci delete travelmate."$u"
 		uci commit travelmate
 	}
+	r="$(uci -q get wireless."$s".device)"
+	if [ -f "/etc/slate-panel.apoff.$r" ]; then
+		ap_on_radio "$r" 0
+		rm -f "/etc/slate-panel.apoff.$r"
+	fi
 	uci delete wireless."$s"
 	uci commit wireless
 	/etc/init.d/travelmate restart
