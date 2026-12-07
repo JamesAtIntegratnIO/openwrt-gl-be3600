@@ -34,8 +34,12 @@ SLOT_STATE="/etc/fwslot.last"
 # U-Boot side. Address/size are the "rootfs" MTD from the SMEM table; bootipq
 # builds the same mtdparts at runtime. Every step is chained with && and the
 # caller falls through to bootipq, so a failure here boots the committed slot.
+# That includes saveenv: if the cleared flag cannot be stored, no trial (a
+# trial whose flag is still set would be retried on every power cycle).
+# bootargs are exactly what bootipq passes, so the kernel command line of a
+# trial boot is the one the slot gets once it is the default.
 SLOT_BOOTCMD='run slot_boot; bootipq'
-SLOT_BOOT='if test "${slot_try}" = "1"; then setenv slot_try; setenv slot_tried 1; saveenv; echo slot: trying kernel_alt; nand device 0 && setenv mtdids nand0=nand0 && setenv mtdparts mtdparts=nand0:0x1ec00000@0x1200000(fs) && ubi part fs && ubi read ${loadaddr} kernel_alt && setenv bootargs console=ttyMSM0,115200n8 ubi.mtd=rootfs rootfstype=squashfs rootwait && bootm ${loadaddr}#config@mi04.1-c2; fi'
+SLOT_BOOT='if test "${slot_try}" = "probe"; then setenv slot_try; setenv slot_tried probe; saveenv; fi; if test "${slot_try}" = "1"; then setenv slot_try; setenv slot_tried 1; saveenv && echo slot: trying kernel_alt && nand device 0 && setenv mtdids nand0=nand0 && setenv mtdparts mtdparts=nand0:0x1ec00000@0x1200000(fs) && ubi part fs && ubi read ${loadaddr} kernel_alt && setenv bootargs console=ttyMSM0,115200n8 ubi.mtd=rootfs root=mtd:ubi_rootfs rootfstype=squashfs rootwait && bootm ${loadaddr}#config@mi04.1-c2; fi'
 
 slot_ids() {	# slot -> "kernel_id rootfs_id data_id"
 	case "$1" in
@@ -130,15 +134,34 @@ slot_env_get() {
 	fw_printenv -c "$SLOT_ENV_CFG" -n "$1" 2>/dev/null
 }
 
-# One env write: install the boot script and arm (or disarm) the trial.
-slot_env_arm() {	# 1 = try kernel_alt on the next boot, 0 = don't
+# One env write: install the boot script and set slot_try.
+#   1     = boot kernel_alt once on the next boot
+#   probe = boot normally, but have U-Boot clear the flag and saveenv, which
+#           proves U-Boot runs the script and both sides agree on the env
+#   0     = nothing pending
+# $2 (optional) sets slot_ok, the "probe passed on this bootloader env" mark.
+# $3 (optional) records which slot the trial is for.
+slot_env_arm() {
 	slot_env_cfg || return 1
 	{
 		echo "bootcmd $SLOT_BOOTCMD"
 		echo "slot_boot $SLOT_BOOT"
-		[ "$1" = 1 ] && echo "slot_try 1" || echo "slot_try"
+		case "$1" in
+		1|probe) echo "slot_try $1" ;;
+		*) echo "slot_try" ;;
+		esac
 		echo "slot_tried"
+		[ -n "$2" ] && echo "slot_ok $2"
+		echo "slot_target${3:+ $3}"
 	} | fw_setenv -c "$SLOT_ENV_CFG" -s -
+}
+
+# Slot-wise installs are only allowed once the probe has passed: until then
+# nothing has shown that this U-Boot runs the script.
+slot_probed() {
+	[ "$(slot_env_get slot_ok)" = 1 ] &&
+	[ "$(slot_env_get bootcmd)" = "$SLOT_BOOTCMD" ] &&
+	[ "$(slot_env_get slot_boot)" = "$SLOT_BOOT" ]
 }
 
 # running slot's state: single | committed | trial
@@ -221,7 +244,8 @@ slot_upgrade_single() {
 	[ -n "$ubidev" ] && for id in 0 1 2 3 4 5; do
 		slot_rmvol "$ubidev" "$id" || :
 	done
-	slot_env_arm 0 || :
+	# leave the env alone unless a trial is pending
+	[ -n "$(slot_env_get slot_try)" ] && slot_env_arm 0
 	nand_do_upgrade "$1"
 }
 
@@ -241,7 +265,9 @@ slot_do_upgrade() {
 
 	cur="$(slot_current)"
 	ubidev="$(slot_ubidev)"
-	if [ -z "$cur" ] || [ -z "$ubidev" ] || ! slot_tar_is_dual "$file" "$cmd" "$board_dir"; then
+	if [ -z "$cur" ] || [ -z "$ubidev" ] || ! slot_tar_is_dual "$file" "$cmd" "$board_dir" ||
+	   ! slot_probed; then
+		slot_probed || echo "slot: boot script not proven yet (run 'fwslot probe' and reboot)"
 		echo "slot: single-slot install"
 		slot_upgrade_single "$file"
 		return
@@ -304,7 +330,7 @@ slot_do_upgrade() {
 	slot_save_config "$ubidev" "$td" 0 || nand_do_upgrade_failed
 
 	# Arm last: until this write the next boot is the old slot.
-	if slot_env_arm 1; then
+	if slot_env_arm 1 "" "$tgt"; then
 		echo "slot: $tgt written, will be tried on the next boot"
 	else
 		echo "slot: $tgt written but the trial could not be armed;"

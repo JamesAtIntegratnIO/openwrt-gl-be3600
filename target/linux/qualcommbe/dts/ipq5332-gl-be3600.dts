@@ -678,6 +678,69 @@
 		partitions {
 			compatible = "qcom,smem-part";
 
+			/* The boot chain and factory data: nothing in OpenWrt
+			 * has a reason to write these, and a write to any of
+			 * them is how this board gets bricked past U-Boot
+			 * recovery. Read-only needs patch 2996 (the SMEM
+			 * parser ignores the property otherwise). Left
+			 * writable on purpose: 0:appsblenv (U-Boot env, used
+			 * by the firmware slots), cfg, log, rootfs.
+			 */
+			partition-0-sbl1 {
+				label = "0:sbl1";
+				read-only;
+			};
+
+			partition-0-mibib {
+				label = "0:mibib";
+				read-only;
+			};
+
+			partition-0-bootconfig {
+				label = "0:bootconfig";
+				read-only;
+			};
+
+			partition-0-qsee {
+				label = "0:qsee";
+				read-only;
+			};
+
+			partition-0-devcfg {
+				label = "0:devcfg";
+				read-only;
+			};
+
+			partition-0-tme {
+				label = "0:tme";
+				read-only;
+			};
+
+			partition-0-cdt {
+				label = "0:cdt";
+				read-only;
+			};
+
+			partition-0-appsbl {
+				label = "0:appsbl";
+				read-only;
+			};
+
+			partition-0-ethphyfw {
+				label = "0:ethphyfw";
+				read-only;
+			};
+
+			partition-0-training {
+				label = "0:training";
+				read-only;
+			};
+
+			partition-0-license {
+				label = "0:license";
+				read-only;
+			};
+
 			partition-0-art {
 				label = "0:art";
 				read-only;

@@ -41,62 +41,134 @@ not U-Boot, not the partition table, not `0:ART`.
 2. U-Boot: `bootcmd=run slot_boot; bootipq`. `slot_boot` sees `slot_try=1`,
    clears it, saves, and boots `kernel_alt` once.
 3. The new firmware comes up on trial. `/etc/init.d/fwslot` waits up to 5
-   minutes for: ubus answering, LAN up, dropbear, uhttpd, rpcd, plus any
-   executable in `/etc/fwslot.d/` (each must exit 0). When they pass it swaps
+   minutes for: ubus answering, LAN up, dropbear, uhttpd, rpcd, every radio
+   that is not switched off, plus any executable in `/etc/fwslot.d/` (each must exit 0). When they pass it swaps
    the two kernel names in one atomic `ubirename`: the new slot is the default.
 4. If the checks do not pass it reboots. If the kernel panics it reboots
    (panic=3), if it hangs the hardware watchdog resets it (30 s once the
    kernel has started it; before that, pull the power). Every one of those
    resets is a plain `bootipq` of the old slot, with its own overlay.
 
-`fwslot` shows and controls this: `fwslot status`, `fwslot commit` (keep a
+`fwslot` shows and controls this: `fwslot status`, `fwslot probe`, `fwslot commit` (keep a
 trial by hand), `fwslot try` (boot the other slot once), `fwslot cancel`.
 `/etc/fwslot.last` records the last outcome.
 
 A second `sysupgrade` is refused while a firmware is on trial, because the
 slot it would overwrite is the only known-good one.
 
-## Getting there from the current single-slot install
+## How this compares with devices that already do it
 
-1. Flash a build with this change the usual way. The firmware doing that
-   flash is the old one, so this is one last classic in-place upgrade into
-   slot A (ids 0/1/2, exactly where things are now).
-2. The next `sysupgrade` runs the new code. It finds the overlay filling the
-   flash, replaces it with a slot-sized one holding the config backup, writes
-   slot B and arms the trial. From here on every upgrade alternates.
+| Device (where) | Slots | Who picks the slot | How a bad image is caught |
+|---|---|---|---|
+| GL-AR300M / AR750S NAND (`ath79/nand`, `glinet.sh`) | NAND firmware + NOR firmware | GL's U-Boot, `bootcount` in the env | U-Boot counts boots and goes to NOR after 3; OpenWrt runs `fw_setenv bootcount 0` at the end of every good boot |
+| Linksys MX4200/MX4300/MX5300 (`qualcommax`) | two kernel + two UBI partitions | U-Boot env script on `boot_part`, `auto_recovery=yes` | U-Boot counts boots in `s_env`, flips after 3; OpenWrt resets the counter at init 99 |
+| Realtek RTL9607C boards (`realtek`, `upgrade_dualboot_rtl9607c.sh`) | `ubi_k0/r0`, `ubi_k1/r1` | env `sw_tryactive` (try once), `sw_commit` | bootloader clears the try flag before booting; the image commits itself after a good boot |
+| TP-Link, Xiaomi, Edgecore, Netgear on IPQ (`qualcommax`) | `rootfs` + `rootfs_1` partitions | env flag (`tp_boot_idx`, `flag_boot_rootfs`, `active`) | sysupgrade writes the other partition and flips the flag; some add `bootcount`/`upgrade_available` |
+| Asus (stock) | `linux` + `linux2` volumes in **one** UBI | vendor U-Boot | checksum, falls back to the second volume |
+| Mender / SWUpdate (Yocto) | A/B, may be UBI volumes | U-Boot `bootlimit=1` + `altbootcmd`; SWUpdate `ubiswap` renames volumes atomically | one attempt, userspace confirms |
+
+What this port shares with all of them: the running slot is never written,
+the switch is armed last, a failed attempt lands on the old slot without any
+help from Linux, and Linux marks the new one good. The try-once flag is the
+Realtek/Mender shape, the atomic rename is SWUpdate's, slots inside one UBI
+is what Asus ships.
+
+What is different, and therefore the part to distrust: on every device above
+the fallback logic is compiled into the vendor's U-Boot or shipped in the
+vendor's environment. GL's U-Boot for this board has none, so here it is a
+script this fork puts into the environment. That is why there is a probe
+step (below) and why slot installs stay off until it has passed.
+
+Compared with the GL NAND/NOR scheme this writes the environment only on an
+upgrade, not on every boot. The price: there is no counter watching a slot
+after it was committed. If a committed slot later stops booting (flash
+damage), recovery is the cable.
+
+## What can and cannot break
+
+Cannot be reached by this code: `0:SBL1`, `0:MIBIB`, `0:BOOTCONFIG`,
+`0:QSEE`, `0:DEVCFG`, `0:TME`, `0:CDT`, `0:APPSBL`, `0:ETHPHYFW`,
+`0:TRAINING`, `0:ART`, `0:LICENSE`. Until this change Linux exposed all of
+them as writable (checked on the unit: the `read-only` on `0:art` in the
+device tree was ignored by the SMEM partition parser). Kernel patch 2996
+makes the parser honour it and the device tree now marks all twelve
+read-only, so a stray `mtd write` from any tool is refused by the kernel.
+Check after flashing: `cat /sys/class/mtd/mtd8/flags` must print `0x0`.
+
+Written: the `rootfs` UBI (as every sysupgrade does) and `0:APPSBLENV`.
+A damaged environment fails its CRC and U-Boot uses its compiled-in default,
+which is `bootcmd=bootipq` (strings in the U-Boot binary; the default block
+is identical to what is on flash).
+
+Recovery of last resort is unchanged: hold reset at power-on, follow the
+prompt on the screen, browse to 192.168.1.1 from 192.168.1.2, upload
+`factory.bin`. In GL's U-Boot the button check sits in board code next to
+`httpd 192.168.1.1`, not in an environment variable, so a changed `bootcmd`
+should not affect it. "Should": that ordering is read from the binary, and
+the probe step is where it gets confirmed before anything depends on it.
+
+Soft failures that would need that recovery:
+
+- The UBI itself becoming unreadable. Both slots live in it. Same exposure
+  as the single-slot layout today.
+- A newly committed slot that boots through the trial path but not through
+  `bootipq`. The trial passes exactly the command line `bootipq` passes and
+  loads the same FIT configuration, so the two paths differ only inside
+  U-Boot, where `bootipq` already boots this FIT format every day. The first
+  run below still checks it with the same image in both slots.
+- Power loss while the very first slot-wise upgrade is rebuilding the old
+  slot's overlay: the old slot then boots with factory settings.
+
+## Getting there, in steps that each prove the next
+
+0. Build with this change, flash it the usual way. The firmware doing the
+   flash is the old one: one last classic in-place upgrade, into slot A.
+   Check `cat /sys/class/mtd/mtd8/flags` is `0x0`.
+1. **Probe.** `fwslot probe`, reboot. This only writes the environment. The
+   boot itself is the normal `bootipq`; U-Boot merely has to see the flag,
+   clear it and `saveenv`. `fwslot status` must then show `probed=1`. That
+   proves: `fw_setenv` writes what U-Boot reads, U-Boot runs the script,
+   `saveenv` works and Linux reads the result. If it shows `probed=0` the
+   script is not running; nothing else has changed and slot installs stay
+   off (sysupgrade keeps doing classic in-place installs).
+   Before moving on, enter U-Boot web recovery once (do not upload) to see
+   that the reset button still gets there with the new `bootcmd`.
+2. `sysupgrade` the **same** image again. Now it shrinks the overlay, writes
+   slot B and arms the trial. Expect `booted=b state=committed` a few minutes
+   later. If the U-Boot trial line is wrong you get `booted=a last=failed`.
+3. Reboot: slot B through stock `bootipq`.
+4. `fwslot try`, reboot: slot A through the trial path, commits, reboot again.
+5. Arm another `fwslot try`, reboot and pull the power during boot: it must
+   come back on the committed slot.
+
+With the same image in both slots no step can leave you on a worse firmware.
 
 During step 2 the old slot's overlay is rebuilt from the config backup, so
-files outside the backup set (`/etc/sysupgrade.conf`, `keep.d`) are gone from
-the fallback as well, the same as after any sysupgrade. With `sysupgrade -n`
-the fallback slot comes up unconfigured.
+files outside the backup set are gone from the fallback as well, the same as
+after any sysupgrade. With `sysupgrade -n` the fallback comes up unconfigured.
 
 `factory.bin` (U-Boot web recovery) rewrites the whole UBI: back to one slot
-with factory settings; the U-Boot environment keeps the boot script, which is
-inert without `slot_try`.
+with factory settings. The boot script stays in the environment and is inert
+without `slot_try`.
 
 ## Not yet proven on hardware
 
-Nothing here has run on the router. In order of how much rides on it:
+Nothing here has run on the router. Verified read-only on the unit: the
+environment geometry and CRC with the exact `fw_env.config` line, the
+`config@mi04.1-c2` FIT configuration, the mtdparts numbers and
+"Using nand device 0" in U-Boot's own boot path. Unproven:
 
-1. **The U-Boot script.** `nand device 0`, the load address (`${loadaddr}`,
-   0x50000000) and `bootm …#config@mi04.1-c2` are taken from strings in the
-   U-Boot binary, not from a console session. Each step is chained with `&&`
-   in front of `bootipq`, so a wrong guess boots the old slot; `fwslot
-   status` then shows `last=failed`. A kernel that starts and hangs before
-   the watchdog driver loads needs a power cycle, after which the old slot
-   boots because `slot_try` was already cleared.
-2. `saveenv` from U-Boot and `fw_setenv` from Linux agreeing on the
-   environment format (the size and CRC were verified read-only).
+1. The U-Boot trial line (`nand device 0`, `${loadaddr}`, `bootm …#config`).
+   Each step is chained with `&&` in front of `bootipq`. A kernel that starts
+   and hangs before the watchdog driver loads needs a power cycle; the flag
+   was cleared and saved before the attempt, so that lands on the old slot.
+2. Kernel patch 2996 and the read-only partitions (first compiled in CI).
 3. Slot B's kernel finding its root through `ubi.block=0,4`.
-4. The preinit overlay rename, and config restore into a slot overlay.
-
-Worst case for all of these is the state before the change: U-Boot web
-recovery with `factory.bin` over a cable. Back up `0:APPSBLENV` first
-(`scripts/gl-be3600/backup-mtd.sh` already covers it).
+4. The preinit overlay rename and config restore into a slot overlay.
 
 ## Undo
 
-`fwslot cancel`, then from Linux
+`fwslot cancel`, then
 `fw_setenv -c /tmp/gl-be3600-fw_env.config bootcmd bootipq` returns the
 environment to stock behaviour. Flashing an image without `kernel-b` wipes
 both slots and installs single-slot.
