@@ -253,6 +253,15 @@ dialog .actions { display: flex; gap: 10px; justify-content: flex-end; margin-to
 				<div class="row"><div class="ico" id="adb-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 5h16M7 12h10M10 19h4"/></svg></div><div class="grow"><div class="name">Block ads and trackers</div><div class="sub" id="adb-sub"></div></div><button class="switch" id="adb" role="switch" aria-checked="false" aria-label="Block ads and trackers"></button></div>
 				<div class="foot"><div class="sub" id="lists-sub"></div><button id="lists-go">Update now</button></div>
 			</div>
+			<div class="card">
+				<h2>Always allow</h2>
+				<div class="sub">A site or app stopped working? Add its name here and the blockers leave it alone.</div>
+				<form id="allowform" class="row" style="margin-top:12px">
+					<input id="allow-in" type="text" class="grow" placeholder="example.com" aria-label="Site to allow" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url" required>
+					<button class="primary">Allow</button>
+				</form>
+				<div id="allowlist" style="margin-top:12px"></div>
+			</div>
 		</section>
 
 		<section data-tab="system" class="hidden">
@@ -411,6 +420,7 @@ function show(tab) {
 	document.body.dataset.tab = tab;	/* the Internet tab's headline already says what the notice says */
 	history.replaceState(null, "", "#" + tab + (DEMO ? "?demo" : ""));
 	if (tab === "wireless") loadQr();
+	if (tab === "vpn") loadAllow();
 }
 document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => show(b.dataset.tab)));
 
@@ -653,6 +663,29 @@ for (const [id, key, label] of [["ban", "banip", "attacker blocking"], ["adb", "
 		setTimeout(refresh, 3000);
 	});
 }
+/* always-allow list */
+async function loadAllow() {
+	try {
+		const r = await call("allow_list"), box = $("allowlist");
+		box.replaceChildren();
+		if (!(r.sites || []).length) box.append(el("div", { class: "sub" }, "Nothing added yet."));
+		(r.sites || []).forEach((site) => box.append(el("div", { class: "row" },
+			el("div", { class: "grow name" }, site),
+			el("button", { class: "ghost", "aria-label": "Stop allowing " + site, onclick: async () => {
+				const d = await call("allow_del", { site });
+				toast(d.ok ? "Removed " + site + ". Takes effect in about a minute." : d.error);
+				loadAllow();
+			} }, "Remove"))));
+	} catch (e) { /* signed out */ }
+}
+$("allowform").addEventListener("submit", async (ev) => {
+	ev.preventDefault();
+	/* accept a pasted link: keep only the host name */
+	let site = $("allow-in").value.trim().toLowerCase().replace(/^[a-z]+:\/\//, "").replace(/[\/?#:].*$/, "").replace(/^\*\./, "");
+	const r = await call("allow_add", { site });
+	if (r.ok) { $("allow-in").value = ""; toast(site + (r.was_blocked ? " was being blocked and is now allowed." : " is allowed.") + " Takes effect in about a minute."); loadAllow(); }
+	else toast(r.error);
+});
 $("lists-go").addEventListener("click", async () => {
 	$("lists-go").disabled = true;
 	await call("lists_update");
@@ -717,8 +750,12 @@ function demo(method) {
 		for (let y = 0; y < 29; y++) { let r = ""; for (let x = 0; x < 29; x++) r += ((x * 7 + y * 13 + x * y) % 3 === 0) ? "1" : "0"; rows.push(r); }
 		return { ssid: "TravelAndChill", rows };
 	}
+	if (method === "allow_list") return { sites: demo.sites };
+	if (method === "allow_add") { demo.sites.push(arguments[1].site); return { ok: true }; }
+	if (method === "allow_del") { demo.sites = demo.sites.filter((x) => x !== arguments[1].site); return { ok: true }; }
 	return { ok: true };
 }
+demo.sites = ["www.reddit.com", "yelp.com"];
 
 /* --- go ----------------------------------------------------------------- */
 async function start() {

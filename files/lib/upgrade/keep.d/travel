@@ -6,3 +6,6 @@
 /etc/travel-lists.stamp
 /etc/banip/backup/
 /etc/adblock/backup/
+/etc/travel-allow.list
+/etc/banip/banip.allowlist
+/etc/adblock/adblock.allowlist

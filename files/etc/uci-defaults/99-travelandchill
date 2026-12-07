@@ -131,8 +131,7 @@ add_list banip.global.ban_feed='tor'
 add_list banip.global.ban_feed='uceprotect1'
 EOF
 	mkdir -p /etc/banip/backup
-	for d in enro.com www.reddit.com yelp.com detectportal.firefox.com \
-		login.tailscale.com controlplane.tailscale.com; do
+	for d in detectportal.firefox.com login.tailscale.com controlplane.tailscale.com; do
 		grep -qxF "$d" /etc/banip/banip.allowlist 2>/dev/null || echo "$d" >> /etc/banip/banip.allowlist
 	done
 	/etc/init.d/banip enable
@@ -166,6 +165,17 @@ EOF
 	done
 	/etc/init.d/adblock enable
 fi
+
+# --- Sites the owner always allows (editable on the travel page, Security) ---
+# Starter entries: sites block lists have broken before. Mirrored into both
+# blockers' allowlists, the same way the page does it.
+[ -f /etc/travel-allow.list ] || printf '%s\n' enro.com www.reddit.com yelp.com > /etc/travel-allow.list
+while read -r d; do
+	[ -n "$d" ] || continue
+	for f in /etc/adblock/adblock.allowlist /etc/banip/banip.allowlist; do
+		[ -f "$f" ] && { grep -qxF "$d" "$f" || echo "$d" >> "$f"; }
+	done
+done < /etc/travel-allow.list
 
 # --- Route-collision guard every minute -----------------------------------
 touch /etc/crontabs/root
