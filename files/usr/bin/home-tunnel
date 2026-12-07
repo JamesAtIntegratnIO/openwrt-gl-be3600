@@ -8,7 +8,8 @@
 #   guard   run from cron each minute: if the hotel network overlaps a home
 #           route (e.g. hotel is 192.168.1.x or 10.0.x), stop accepting home
 #           routes so the uplink keeps working; restore them when it no longer
-#           overlaps.
+#           overlaps. Also pauses the tunnel while a hotel sign-in page is
+#           pending (see portal_guard).
 # Settings: /etc/home-tunnel.conf (EXIT_NODE=, HOME_DNS=, HOME_ROUTES=)
 
 CONF=/etc/home-tunnel.conf
@@ -50,14 +51,57 @@ uplink_collides() {
 		exit(found ? 0 : 1) }'
 }
 
+# Hotel sign-in pages cannot load through the tunnel, and travelmate drops an
+# uplink it believes has no internet. So while the tunnel is on and travelmate
+# reports a sign-in page ("net cp") or no internet ("net nok") on the Wi-Fi
+# uplink, go direct; once it reports "net ok", put the tunnel back. If the
+# tunnel itself is what breaks the internet (home unreachable), wait 30 min
+# before trying it again instead of flapping.
+PORTAL=/tmp/home-tunnel.portal
+TRM_RUNTIME=/var/run/travelmate/travelmate.runtime.json
+portal_guard() {
+	local st now since
+
+	if [ "$(cat "$STATE" 2>/dev/null)" != on ]; then
+		rm -f "$PORTAL" "$PORTAL.restored"
+		return
+	fi
+	st="$(jsonfilter -i "$TRM_RUNTIME" -e '@.data.travelmate_status' 2>/dev/null)"
+	now="$(date +%s)"
+	case "$st" in
+	*"net cp"*|*"net nok"*)
+		[ -f "$PORTAL" ] && return
+		since="$(cat "$PORTAL.restored" 2>/dev/null)"
+		if [ -n "$since" ] && [ $((now - since)) -lt 600 ]; then
+			echo $((now + 1800)) > "$PORTAL"	# the tunnel broke it: hold off
+		else
+			echo 0 > "$PORTAL"
+		fi
+		tailscale set --exit-node=
+		dns_uplink
+		log "uplink reports '$st': tunnel paused, going direct"
+		;;
+	*"net ok"*)
+		[ -f "$PORTAL" ] || return
+		[ "$now" -ge "$(cat "$PORTAL")" ] || return
+		rm -f "$PORTAL"
+		echo "$now" > "$PORTAL.restored"
+		tailscale set --exit-node="$EXIT_NODE" --exit-node-allow-lan-access=true && dns_home
+		log "uplink has internet again: tunnel back on"
+		;;
+	esac
+}
+
 case "$1" in
 on)
+	rm -f "$PORTAL" "$PORTAL.restored"
 	tailscale set --accept-routes=true --exit-node="$EXIT_NODE" --exit-node-allow-lan-access=true || exit 1
 	echo on > "$STATE"
 	dns_home
 	log "home tunnel ON via $EXIT_NODE"
 	;;
 off)
+	rm -f "$PORTAL" "$PORTAL.restored"
 	tailscale set --exit-node= || exit 1
 	echo off > "$STATE"
 	dns_uplink
@@ -73,17 +117,19 @@ guard)
 	pidof tailscaled >/dev/null || exit 0
 	if out="$(uplink_collides)"; then
 		# act and log once per collision, not every minute
-		[ "$(cat /tmp/home-tunnel.collision 2>/dev/null)" = "$out" ] && exit 0
-		tailscale set --accept-routes=false
-		[ "$(cat "$STATE" 2>/dev/null)" = on ] && dns_uplink
-		echo "$out" > /tmp/home-tunnel.collision
-		log "route collision ($out): home subnet routes paused"
+		if [ "$(cat /tmp/home-tunnel.collision 2>/dev/null)" != "$out" ]; then
+			tailscale set --accept-routes=false
+			[ "$(cat "$STATE" 2>/dev/null)" = on ] && dns_uplink
+			echo "$out" > /tmp/home-tunnel.collision
+			log "route collision ($out): home subnet routes paused"
+		fi
 	elif [ -f /tmp/home-tunnel.collision ]; then
 		rm -f /tmp/home-tunnel.collision
 		tailscale set --accept-routes=true
 		[ "$(cat "$STATE" 2>/dev/null)" = on ] && dns_home
 		log "no collision any more: home subnet routes restored"
 	fi
+	portal_guard
 	;;
 *)
 	echo "usage: home-tunnel on|off|status|guard" >&2; exit 2 ;;

@@ -13,7 +13,7 @@ status() {
 	json_init
 	while IFS='=' read -r k v; do
 		case "$k" in
-		tunnel|uplink) json_add_string "$k" "$v" ;;
+		tunnel|uplink|mode) json_add_string "$k" "$v" ;;
 		bars|clients) json_add_int "$k" "$v" ;;
 		esac
 	done <<-EOT
@@ -26,7 +26,7 @@ status() {
 	json_add_string version "$(. /etc/openwrt_release 2>/dev/null; echo "$DISTRIB_DESCRIPTION")"
 	read -r up _ < /proc/uptime
 	json_add_int uptime "${up%%.*}"
-	json_add_string travelmate "$(jsonfilter -i /tmp/trm_runtime.json -e '@.data.travelmate_status' 2>/dev/null)"
+	json_add_string travelmate "$(jsonfilter -i /var/run/travelmate/travelmate.runtime.json -e '@.data.travelmate_status' 2>/dev/null)"
 	json_add_string wifi_ssid "$(/usr/libexec/slate-panel-status wifi 2>/dev/null | sed -n 's/^ssid=//p')"
 	read -r load _ < /proc/loadavg
 	json_add_string load "$load"
@@ -109,7 +109,7 @@ fail() { json_init; json_add_boolean ok 0; json_add_string error "$1"; json_dump
 
 case "$1" in
 list)
-	echo '{"status":{},"scan":{},"qr":{},"join":{"ssid":"s","radio":"s","key":"s"},"forget":{"ssid":"s"},"tunnel":{"on":true},"wifi_set":{"ssid":"s","key":"s","off":"s"},"screen_set":{"brightness":1,"pin":"s"},"reboot":{}}'
+	echo '{"status":{},"scan":{},"qr":{},"join":{"ssid":"s","radio":"s","key":"s","mac":"s"},"forget":{"ssid":"s"},"tunnel":{"on":true},"wifi_set":{"ssid":"s","key":"s","off":"s"},"screen_set":{"brightness":1,"pin":"s"},"reboot":{}}'
 	;;
 call)
 	input="$(cat)"
@@ -136,6 +136,11 @@ call)
 		json_get_var ssid ssid
 		json_get_var radio radio
 		json_get_var key key
+		json_get_var mac mac
+		case "$mac" in
+		''|[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]) ;;
+		*) fail "Hardware address looks like aa:bb:cc:dd:ee:ff"; exit 0 ;;
+		esac
 		case "$radio" in radio[0-9]) ;; *) fail "bad radio"; exit 0 ;; esac
 		[ -n "$ssid" ] || { fail "no network name"; exit 0; }
 		if [ -n "$key" ] && { [ "${#key}" -lt 8 ] || [ "${#key}" -gt 63 ]; }; then
@@ -144,7 +149,7 @@ call)
 		fi
 		kf="$(umask 077; mktemp /tmp/travel-key.XXXXXX)"
 		printf '%s\n' "$key" > "$kf"
-		( "$UPLINK" add "$radio" "$kf" "$ssid" >/dev/null 2>&1 & )
+		( "$UPLINK" add "$radio" "$kf" "$ssid" "$mac" >/dev/null 2>&1 & )
 		ok
 		;;
 	forget)

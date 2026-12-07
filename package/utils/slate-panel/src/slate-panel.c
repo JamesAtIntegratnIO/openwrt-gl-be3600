@@ -259,7 +259,8 @@ static void tile(int x, int y, int w, int h, const struct rgb *bg,
 enum screen { S_STATUS, S_PIN, S_MENU, S_UPLINK, S_QR, S_BUSY };
 
 struct status {
-	char tunnel[16];	/* home | off | down | paused */
+	char tunnel[16];	/* home | off | down | paused | signin | direct */
+	bool want_on;		/* the tunnel switch itself */
 	char uplink[64];
 	char clients[8];
 	int bars;		/* Wi-Fi uplink signal 0-4, -1 if not Wi-Fi */
@@ -361,6 +362,8 @@ static void read_status(struct app *a)
 			snprintf(a->st.uplink, sizeof(a->st.uplink), "%s", v);
 		else if (!strcmp(line, "clients"))
 			snprintf(a->st.clients, sizeof(a->st.clients), "%s", v);
+		else if (!strcmp(line, "mode"))
+			a->st.want_on = !strcmp(v, "on");
 		else if (!strcmp(line, "bars"))
 			a->st.bars = atoi(v);
 	}
@@ -438,7 +441,7 @@ static void load_qr(struct app *a)
 
 static bool tunnel_on(const struct app *a)
 {
-	return !strcmp(a->st.tunnel, "home") || !strcmp(a->st.tunnel, "down");
+	return a->st.want_on;
 }
 
 static void draw_status(struct app *a, int64_t now)
@@ -460,6 +463,13 @@ static void draw_status(struct app *a, int64_t now)
 		cap = "HOME ROUTES";
 		word = "PAUSED";
 		note = "Same addresses as home";
+	} else if (!strcmp(a->st.tunnel, "signin")) {
+		cap = "HOTEL WI-FI";
+		word = "SIGN IN";
+		note = "Open any site to sign in";
+	} else if (!strcmp(a->st.tunnel, "direct")) {
+		word = "WAITING";
+		note = "Home unreachable, going direct";
 	} else if (!a->st.tunnel[0]) {
 		tc = &C_CARD_HI;
 		cap = "";
@@ -920,6 +930,8 @@ static int render_test(const char *prefix)
 	draw(&a, 0); write_ppm(prefix, "status-home");
 	snprintf(a.st.tunnel, sizeof(a.st.tunnel), "off");
 	draw(&a, 0); write_ppm(prefix, "status-off");
+	snprintf(a.st.tunnel, sizeof(a.st.tunnel), "signin");
+	draw(&a, 0); write_ppm(prefix, "status-signin");
 	snprintf(a.st.tunnel, sizeof(a.st.tunnel), "paused");
 	snprintf(a.st.uplink, sizeof(a.st.uplink), "Wired");
 	a.st.bars = -1;
@@ -929,6 +941,7 @@ static int render_test(const char *prefix)
 	a.locked_until = 25000;
 	draw(&a, 0); write_ppm(prefix, "status-down-lockout");
 	a.locked_until = 0;
+	a.st.want_on = false;
 	snprintf(a.st.tunnel, sizeof(a.st.tunnel), "off");
 	snprintf(a.pin, sizeof(a.pin), "482915");
 	snprintf(a.entry, sizeof(a.entry), "48");

@@ -99,6 +99,7 @@ main { padding: 28px; max-width: 880px; width: 100%; }
 
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 14px; }
 .stat b { display: block; font-size: 20px; }
+#nets > .row:first-child { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
 .qr { background: #fff; padding: 12px; border-radius: 12px; width: 190px; height: 190px; flex: none; }
 .qr canvas { width: 100%; height: 100%; image-rendering: pixelated; }
 input[type=range] { width: 100%; accent-color: var(--blue); }
@@ -242,6 +243,11 @@ dialog .actions { display: flex; gap: 10px; justify-content: flex-end; margin-to
 	<form method="dialog" id="joinform">
 		<h1 id="j-ssid" style="font-size:18px;word-break:break-word"></h1>
 		<div id="j-keywrap"><label for="j-key">Wi-Fi password</label><input id="j-key" type="password" minlength="8" maxlength="63" autocomplete="off"></div>
+		<details style="margin-top:12px"><summary class="sub">Hotel limits devices or already knows your phone?</summary>
+			<label for="j-mac">Present this hardware address (optional)</label>
+			<input id="j-mac" type="text" placeholder="aa:bb:cc:dd:ee:ff" pattern="([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}" autocomplete="off" autocapitalize="off">
+			<div class="sub" style="margin-top:6px">The router appears to this network as that device. Use the Wi-Fi address of a phone that has already signed in, and take that phone off the hotel Wi-Fi.</div>
+		</details>
 		<div class="sub" id="j-note" style="margin-top:10px"></div>
 		<div class="actions"><button type="button" id="j-cancel">Cancel</button><button class="primary" id="j-go">Join</button></div>
 	</form>
@@ -357,13 +363,21 @@ function render() {
 	} else if (st.tunnel === "down") {
 		clash.textContent = "The home tunnel is on but not connected, so devices have no internet until it reconnects. Turn the tunnel off under VPN to go direct.";
 		clash.className = "notice";
+	} else if (st.tunnel === "signin") {
+		clash.replaceChildren("This network wants you to sign in before the internet works. ",
+			el("a", { href: "http://detectportal.firefox.com/", target: "_blank", rel: "noopener" }, "Open the sign-in page"),
+			". Sign in once here and every device on " + (st.wifi_ssid || "this router") + " is online. The home tunnel waits until you're through.");
+		clash.className = "notice amber";
+	} else if (st.tunnel === "direct") {
+		clash.textContent = "The home tunnel is switched on but home can't be reached from this network, so devices are going direct for now. The router retries by itself.";
+		clash.className = "notice amber";
 	} else clash.className = "notice hidden";
 
 	/* path */
-	$("p-net").className = "dot " + (online ? (st.tunnel === "down" ? "bad" : "ok") : "bad");
+	$("p-net").className = "dot " + (online && st.tunnel !== "down" && st.tunnel !== "signin" ? "ok" : "bad");
 	$("p-net-cap").textContent = online ? st.uplink : "No internet";
 	$("p-l1").className = "link " + (!online ? "" : st.tunnel === "home" ? "home" : "ok");
-	$("p-tun-cap").textContent = st.tunnel === "home" ? "Via home" : "Direct";
+	$("p-tun-cap").textContent = st.tunnel === "home" ? "Via home" : st.tunnel === "signin" ? "Sign-in needed" : "Direct";
 	$("p-cli-cap").textContent = st.clients + (st.clients === 1 ? " device" : " devices");
 
 	/* ethernet */
@@ -407,14 +421,16 @@ function render() {
 		el("span", { class: "pill " + (d.via ? "blue" : "") }, d.via ? bandName(d.via) : "Cable or away"))));
 
 	/* vpn */
-	const on = st.tunnel === "home" || st.tunnel === "down";
+	const on = st.mode === "on";
 	$("tun").setAttribute("aria-checked", String(on));
 	$("tun-sub").textContent = st.tunnel === "home" ? "Everything goes through your home connection." :
 		st.tunnel === "down" ? "On, but not connected. No internet until it reconnects." :
 		st.tunnel === "paused" ? "Paused: this network clashes with your home network." :
+		st.tunnel === "signin" ? (on ? "On, waiting for you to sign in to this network." : "Off. Sign in to this network first.") :
+		st.tunnel === "direct" ? "On, but home is unreachable. Going direct until it answers." :
 		"Off. Devices use this network's internet directly.";
-	pill($("tun-pill"), { home: "Protected", down: "Down", paused: "Paused", off: "Direct" }[st.tunnel] || "",
-		{ home: "green", down: "red", paused: "amber", off: "" }[st.tunnel]);
+	pill($("tun-pill"), { home: "Protected", down: "Down", paused: "Paused", off: "Direct", signin: "Sign in", direct: "Direct for now" }[st.tunnel] || "",
+		{ home: "green", down: "red", paused: "amber", off: "", signin: "amber", direct: "amber" }[st.tunnel]);
 	const ts = st.tailscale === "Running";
 	$("ts-name").textContent = ts ? "Connected to your tailnet" : st.tailscale === "NeedsLogin" ? "Signed out" : "Not connected";
 	pill($("ts-pill"), ts ? "Connected" : "Offline", ts ? "green" : "red");
@@ -455,6 +471,7 @@ function askJoin(n) {
 	joining = n;
 	$("j-ssid").textContent = n.ssid;
 	$("j-key").value = "";
+	$("j-mac").value = "";
 	$("j-key").required = n.flag === "locked";
 	$("j-keywrap").classList.toggle("hidden", n.flag !== "locked");
 	$("j-note").textContent = n.flag === "open" ? "Open network. If it has a sign-in page, it opens once you're connected." :
@@ -464,7 +481,7 @@ function askJoin(n) {
 $("j-cancel").addEventListener("click", () => $("joindlg").close());
 $("joinform").addEventListener("submit", async () => {
 	try {
-		const r = await call("join", { ssid: joining.ssid, radio: joining.radio, key: $("j-key").value });
+		const r = await call("join", { ssid: joining.ssid, radio: joining.radio, key: $("j-key").value, mac: $("j-mac").value.trim() });
 		toast(r.ok ? "Joining " + joining.ssid + ". This takes up to a minute." : r.error);
 	} catch (e) { toast("Could not join: " + e.message); }
 	$("j-key").value = "";
@@ -524,7 +541,7 @@ async function loadQr() {
 /* --- demo data for previews (?demo), never used on the router ------------ */
 function demo(method) {
 	if (method === "status") return {
-		tunnel: "home", uplink: "Marriott_Guest", bars: 3, clients: 3, tailscale: "Running", clash: "",
+		tunnel: location.search.includes("signin") ? "signin" : "home", mode: "on", uplink: "Marriott_Guest", bars: 3, clients: 3, tailscale: "Running", clash: "",
 		hostname: "travelandchill", version: "OpenWrt SNAPSHOT (travel build)", uptime: 93784, load: "0.08",
 		mem_total: 901120, mem_free: 614400, temp: 49, brightness: 5, pin_set: true, wifi_ssid: "TravelAndChill",
 		wan: { ip: "", up: false }, repeater: { ip: "10.44.3.118" },
