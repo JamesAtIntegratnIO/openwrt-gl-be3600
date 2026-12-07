@@ -142,7 +142,13 @@ slot_env_get() {
 # $2 (optional) sets slot_ok, the "probe passed on this bootloader env" mark.
 # $3 (optional) records which slot the trial is for.
 slot_env_arm() {
+	local want
 	slot_env_cfg || return 1
+	slot_env_sane || return 1
+	case "$1" in
+	1|probe) want="$1" ;;
+	*) want="" ;;
+	esac
 	{
 		echo "bootcmd $SLOT_BOOTCMD"
 		echo "slot_boot $SLOT_BOOT"
@@ -153,7 +159,48 @@ slot_env_arm() {
 		echo "slot_tried"
 		[ -n "$2" ] && echo "slot_ok $2"
 		echo "slot_target${3:+ $3}"
-	} | fw_setenv -c "$SLOT_ENV_CFG" -s -
+	} | fw_setenv -c "$SLOT_ENV_CFG" -s - || return 1
+
+	# Trust nothing: the write only counts if it reads back as intended.
+	[ "$(slot_env_get bootcmd)" = "$SLOT_BOOTCMD" ] &&
+	[ "$(slot_env_get slot_boot)" = "$SLOT_BOOT" ] &&
+	[ "$(slot_env_get slot_try)" = "$want" ] || {
+		echo "slot: U-Boot env did not read back as written"
+		return 1
+	}
+}
+
+# Refuse to touch an environment that is not the one this was designed
+# against: GL's stock variables must still have their stock values and
+# bootcmd must be stock or ours. Extra variables are fine.
+slot_env_sane() {
+	local k v
+	slot_env_cfg || return 1
+	v="$(fw_printenv -c "$SLOT_ENV_CFG" -n bootcmd 2>/dev/null)" || {
+		echo "slot: cannot read the U-Boot env (bad CRC?); not writing it"
+		return 1
+	}
+	case "$v" in
+	bootipq|"$SLOT_BOOTCMD") ;;
+	*) echo "slot: unexpected bootcmd '$v'; not writing the U-Boot env"; return 1 ;;
+	esac
+	while read -r k v; do
+		[ "$(slot_env_get "$k")" = "$v" ] || {
+			echo "slot: U-Boot env '$k' is not the stock value; not writing it"
+			return 1
+		}
+	done <<-'EOT'
+		bootargs console=ttyMSM0,115200n8
+		bootdelay 2
+		loadaddr 0x50000000
+		baudrate 115200
+	EOT
+}
+
+# A kernel volume must hold a FIT image before a trial of it is armed.
+slot_is_fit() {	# ubidev volid
+	slot_mknod "$1" "$2"
+	[ "$(hexdump -v -n 4 -e '4/1 "%02x"' "/dev/${1}_$2" 2>/dev/null)" = "d00dfeed" ]
 }
 
 # Slot-wise installs are only allowed once the probe has passed: until then
@@ -330,7 +377,9 @@ slot_do_upgrade() {
 	slot_save_config "$ubidev" "$td" 0 || nand_do_upgrade_failed
 
 	# Arm last: until this write the next boot is the old slot.
-	if slot_env_arm 1 "" "$tgt"; then
+	if ! slot_is_fit "$ubidev" "$tk"; then
+		echo "slot: what was written to slot $tgt is not a kernel image; staying on $cur"
+	elif slot_env_arm 1 "" "$tgt"; then
 		echo "slot: $tgt written, will be tried on the next boot"
 	else
 		echo "slot: $tgt written but the trial could not be armed;"

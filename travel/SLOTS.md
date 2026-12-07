@@ -73,6 +73,16 @@ help from Linux, and Linux marks the new one good. The try-once flag is the
 Realtek/Mender shape, the atomic rename is SWUpdate's, slots inside one UBI
 is what Asus ships.
 
+Closest relatives are the open `qualcommbe` pull requests upstream, which
+face the same stock U-Boot (`bootcmd=bootipq`, not replaceable): Ubiquiti UCG
+Fiber (openwrt/openwrt#26119, slots chosen purely through the env, trial boot,
+self-confirm) and Alta Labs Route10 (#25322, `bootcmd` rewritten with
+`fw_setenv` to a hand-made read + `bootm 0x50000000`). Three habits are
+copied from the UCG tooling: every env write is read back and must match,
+the env is only written while GL's stock variables still hold their stock
+values, and a trial is only armed when the slot's kernel volume starts with
+the FIT magic.
+
 What is different, and therefore the part to distrust: on every device above
 the fallback logic is compiled into the vendor's U-Boot or shipped in the
 vendor's environment. GL's U-Boot for this board has none, so here it is a
