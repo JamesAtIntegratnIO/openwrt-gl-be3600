@@ -1,0 +1,8 @@
+{
+	"unauthenticated": {
+		"description": "Start page: connection summary, as on the locked side screen",
+		"read": {
+			"ubus": { "travel": [ "summary" ] }
+		}
+	}
+}
