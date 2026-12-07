@@ -60,7 +60,6 @@
 
 #define STATUS_EVERY_MS	5000
 #define AUTOLOCK_MS	30000
-#define DIM_MS		60000
 #define MAX_TRIES	5
 #define LOCKOUT_MIN_S	30
 #define LOCKOUT_MAX_S	900
@@ -291,7 +290,9 @@ struct app {
 	struct qr qr;
 	char qr_ssid[40];
 	bool qr_ok;
-	bool dimmed;
+	bool dimmed;		/* backlight off after the idle timeout */
+	int timeout_s;		/* 0 = stay on */
+	char seen_tunnel[16];
 	int brightness;
 	const char *msg;	/* one-line notice */
 	int64_t msg_until;
@@ -970,23 +971,24 @@ static int render_test(const char *prefix)
 int main(int argc, char **argv)
 {
 	const char *fbpath = "/dev/fb0", *test = NULL;
-	struct app a = { .brightness = 5, .st.bars = -1 };
+	struct app a = { .brightness = 5, .timeout_s = 60, .st.bars = -1 };
 	struct touch t = { .fd = -1 };
 	struct fbdev fb = { 0 };
 	int rotation = 0, opt;
 	bool print_qr = false;
 
-	while ((opt = getopt(argc, argv, "f:r:b:i:t:ql")) != -1) {
+	while ((opt = getopt(argc, argv, "f:r:b:i:t:s:ql")) != -1) {
 		switch (opt) {
 		case 'f': fbpath = optarg; break;
 		case 'r': rotation = atoi(optarg); break;
 		case 'b': a.brightness = atoi(optarg); break;
+		case 's': a.timeout_s = atoi(optarg); break;
 		case 'i': snprintf(t.path, sizeof(t.path), "%s", optarg); break;
 		case 't': test = optarg; break;
 		case 'q': print_qr = true; break;
 		case 'l': theme_light(); break;
 		default:
-			fprintf(stderr, "usage: slate-panel [-f fb] [-r rot] [-b brightness] [-l] [-i evdev] [-t prefix] [-q]\n");
+			fprintf(stderr, "usage: slate-panel [-f fb] [-r rot] [-b brightness] [-s screen-off-seconds] [-l] [-i evdev] [-t prefix] [-q]\n");
 			return 2;
 		}
 	}
@@ -1022,6 +1024,16 @@ int main(int argc, char **argv)
 		if (a.status_pid > 0 && waitpid(a.status_pid, &st, WNOHANG) == a.status_pid) {
 			a.status_pid = 0;
 			read_status(&a);
+			/* something changed that the owner should see (sign-in needed,
+			 * tunnel down, back online): light the screen for one timeout */
+			if (strcmp(a.seen_tunnel, a.st.tunnel)) {
+				if (a.seen_tunnel[0] && a.dimmed) {
+					a.dimmed = false;
+					a.last_touch = now;
+					set_brightness(a.brightness);
+				}
+				snprintf(a.seen_tunnel, sizeof(a.seen_tunnel), "%s", a.st.tunnel);
+			}
 		}
 		if (a.status_pid <= 0 && now >= a.next_status) {
 			a.status_pid = spawn(STATUS_HELPER " > " STATUS_FILE ".tmp && mv " STATUS_FILE ".tmp " STATUS_FILE);
@@ -1050,9 +1062,12 @@ int main(int argc, char **argv)
 		}
 		if (a.screen != S_STATUS && a.screen != S_BUSY && now - a.last_touch > AUTOLOCK_MS)
 			lock(&a);
-		if (!a.dimmed && now - a.last_touch > DIM_MS) {
+		if (a.timeout_s > 0 && !a.dimmed && a.screen != S_BUSY &&
+		    now - a.last_touch > a.timeout_s * 1000LL) {
+			/* screen off; the first touch only wakes it */
 			a.dimmed = true;
-			set_brightness(a.brightness > 1 ? 1 : a.brightness);
+			lock(&a);
+			set_brightness(0);
 		}
 
 		draw(&a, now);

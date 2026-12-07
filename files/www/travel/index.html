@@ -278,6 +278,13 @@ dialog .actions { display: flex; gap: 10px; justify-content: flex-end; margin-to
 				<h2>Side screen</h2>
 				<label for="s-bri">Brightness</label>
 				<input id="s-bri" type="range" min="1" max="11" step="1">
+				<label for="s-to">Turn the screen off after</label>
+				<select id="s-to">
+					<option value="15">15 seconds</option><option value="30">30 seconds</option><option value="60">1 minute</option>
+					<option value="120">2 minutes</option><option value="300">5 minutes</option><option value="600">10 minutes</option>
+					<option value="0">Never</option>
+				</select>
+				<div class="sub" style="margin-top:6px">A touch wakes it. It also lights up by itself when something needs you, like a hotel sign-in.</div>
 				<label for="s-pin">New PIN, 4 to 8 digits (leave empty to keep the current one)</label>
 				<div class="pwwrap"><input id="s-pin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" autocomplete="off"><button type="button" data-show="s-pin">Show</button></div>
 				<div style="margin-top:14px"><button class="primary">Save</button></div>
@@ -582,6 +589,7 @@ function render() {
 	$("s-temp").textContent = st.temp ? st.temp + " °C" : "n/a";
 	$("s-ver").textContent = st.version || "";
 	if (document.activeElement !== $("s-bri") && !$("s-bri").dataset.dirty) $("s-bri").value = st.brightness || 5;
+	if (document.activeElement !== $("s-to") && !$("s-to").dataset.dirty) $("s-to").value = String(st.screen_timeout ?? 60);
 }
 function bandName(b) { return { "2g": "2.4 GHz", "5g": "5 GHz", "6g": "6 GHz" }[b] || b || "Wi-Fi"; }
 
@@ -705,11 +713,12 @@ $("wifiform").addEventListener("submit", async (ev) => {
 	if (r.ok) { $("w-key").value = ""; delete $("w-name").dataset.dirty; delete $("w-sec").dataset.dirty; setTimeout(refresh, 6000); }
 });
 $("s-bri").addEventListener("input", () => { $("s-bri").dataset.dirty = "1"; });
+$("s-to").addEventListener("change", () => { $("s-to").dataset.dirty = "1"; });
 $("screenform").addEventListener("submit", async (ev) => {
 	ev.preventDefault();
-	const r = await call("screen_set", { brightness: Number($("s-bri").value), pin: $("s-pin").value });
+	const r = await call("screen_set", { brightness: Number($("s-bri").value), pin: $("s-pin").value, timeout: Number($("s-to").value) });
 	toast(r.ok ? "Saved." : r.error);
-	if (r.ok) { $("s-pin").value = ""; delete $("s-bri").dataset.dirty; }
+	if (r.ok) { $("s-pin").value = ""; delete $("s-bri").dataset.dirty; delete $("s-to").dataset.dirty; }
 });
 $("reboot").addEventListener("click", async () => {
 	if (!await ask("Restart the router?", "Everyone loses the connection for about a minute.", "Restart")) return;
@@ -733,7 +742,7 @@ function demo(method) {
 	if (method === "status") return {
 		tunnel: (location.search.match(/t=(\w+)/) || [])[1] || "home", mode: "on", uplink: "Marriott_Guest", bars: 3, clients: 3, tailscale: "Running", clash: "",
 		hostname: "travelandchill", version: "OpenWrt SNAPSHOT (travel build)", uptime: 93784, load: "0.08",
-		mem_total: 901120, mem_free: 614400, temp: 49, brightness: 5, pin_set: true, wifi_ssid: "TravelAndChill",
+		mem_total: 901120, mem_free: 614400, temp: 49, brightness: 5, screen_timeout: 60, pin_set: true, wifi_ssid: "TravelAndChill",
 		wan: { ip: "", up: false }, repeater: { ip: "10.44.3.118" },
 		radios: [{ radio: "radio0", band: "2g", ssid: "TravelAndChill", enabled: true, channel: "6" },
 			{ radio: "radio1", band: "5g", ssid: "TravelAndChill", enabled: true, channel: "36" }],

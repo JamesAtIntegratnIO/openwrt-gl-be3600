@@ -36,6 +36,7 @@ status() {
 	t="$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)"
 	json_add_int temp "$(( ${t:-0} / 1000 ))"
 	json_add_int brightness "$(uci -q get slate-panel.main.brightness || echo 5)"
+	json_add_int screen_timeout "$(uci -q get slate-panel.main.timeout || echo 60)"
 	json_add_boolean pin_set "$([ -s /etc/slate-panel.pin ] && echo 1 || echo 0)"
 
 	# uplinks: wired WAN, Wi-Fi repeater, anything else carrying the default route
@@ -170,7 +171,7 @@ fail() { json_init; json_add_boolean ok 0; json_add_string error "$1"; json_dump
 
 case "$1" in
 list)
-	echo '{"status":{},"scan":{},"qr":{},"join":{"ssid":"s","radio":"s","key":"s","mac":"s"},"forget":{"ssid":"s"},"tunnel":{"on":true},"wifi_set":{"ssid":"s","key":"s","off":"s","security":"s"},"protect_set":{"banip":true,"adblock":true},"lists_update":{},"allow_list":{},"allow_add":{"site":"s"},"allow_del":{"site":"s"},"screen_set":{"brightness":1,"pin":"s"},"reboot":{}}'
+	echo '{"status":{},"scan":{},"qr":{},"join":{"ssid":"s","radio":"s","key":"s","mac":"s"},"forget":{"ssid":"s"},"tunnel":{"on":true},"wifi_set":{"ssid":"s","key":"s","off":"s","security":"s"},"protect_set":{"banip":true,"adblock":true},"lists_update":{},"allow_list":{},"allow_add":{"site":"s"},"allow_del":{"site":"s"},"screen_set":{"brightness":1,"pin":"s","timeout":1},"reboot":{}}'
 	;;
 call)
 	input="$(cat)"
@@ -269,6 +270,12 @@ call)
 		json_load "$input" 2>/dev/null || { fail "bad request"; exit 0; }
 		json_get_var brightness brightness
 		json_get_var pin pin
+		json_get_var timeout timeout
+		case "$timeout" in
+		'') ;;
+		0|15|30|60|120|300|600) uci set slate-panel.main.timeout="$timeout"; uci commit slate-panel ;;
+		*) fail "Unknown screen timeout"; exit 0 ;;
+		esac
 		case "$brightness" in
 		'') ;;
 		[0-9]|1[01]) uci set slate-panel.main.brightness="$brightness"; uci commit slate-panel ;;
