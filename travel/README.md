@@ -8,8 +8,10 @@ This fork adds three things to fivefold3's OpenWrt port for the Slate 7:
 2. **A weekly security sync** (`.github/workflows/travel-sync.yml`,
    `scripts/travel/sync-upstream.sh`): merges official OpenWrt, bumps the
    package feeds, builds, and opens a PR only when the build passes.
-3. **CI builds** (`.github/workflows/travel-build.yml`) for every PR. The image
-   is the `travel-image` artifact of the run.
+3. **CI builds** (`.github/workflows/travel-build.yml`) for every PR and every
+   push to the default branch. A default-branch build is published under
+   [Releases](../../../releases/latest) (tag `travel-<date>-<commit>`); a PR or
+   sync build is only the `travel-image` artifact of its run.
 
 ## What the sync covers and what it cannot
 
