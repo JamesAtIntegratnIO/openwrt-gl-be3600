@@ -1,0 +1,15 @@
+#!/bin/sh /etc/rc.common
+# adblock skips its boot start when adb_trigger is set and then waits for an
+# uplink, so after a power-up with no network yet the router answers ad and
+# malware names until the first uplink trigger has finished. Its lists are
+# saved on flash and dnsmasq is local, so load them at boot regardless
+# (34 s on the Slate with no uplink, tested 2026-12-07). The uplink trigger
+# and /usr/libexec/travel-lists still refresh them later.
+START=96
+
+boot() {
+	[ -x /etc/init.d/adblock ] || return 0
+	[ "$(uci -q get adblock.global.adb_enabled)" = 1 ] || return 0
+	ls /etc/adblock/backup/*.gz >/dev/null 2>&1 || return 0
+	( sleep 5; /etc/init.d/adblock start ) >/dev/null 2>&1 &
+}
