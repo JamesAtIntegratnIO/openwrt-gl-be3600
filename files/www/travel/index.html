@@ -517,11 +517,11 @@ function render() {
 	$("p-net-cap").textContent = online ? st.uplink : "No internet";
 	$("p-l1").className = "link " + (!online ? "" : st.tunnel === "home" ? "home" : "ok");
 	$("p-tun-cap").textContent = st.tunnel === "home" ? "Via home" : st.tunnel === "signin" ? "Sign-in needed" : "Direct";
-	$("p-cli-cap").textContent = st.clients + (st.clients === 1 ? " device" : " devices");
+	$("p-cli-cap").replaceChildren(el("span", { class: "mono" }, String(st.clients)), st.clients === 1 ? " device" : " devices");
 
 	/* ethernet */
 	const wan = st.wan || {};
-	$("eth-sub").textContent = wan.ip ? "Address " + wan.ip : "Nothing plugged in, or no address yet.";
+	$("eth-sub").replaceChildren(...(wan.ip ? ["Address ", el("span", { class: "mono" }, wan.ip)] : ["Nothing plugged in, or no address yet."]));
 	pill($("eth-pill"), wan.ip ? (st.uplink === "Wired" ? "In use" : "Standby") : "Not connected", wan.ip ? "green" : "");
 	ico("eth-ico", wan.ip ? "green" : "");
 	ico("tet-ico", st.uplink === "Phone tether" ? "green" : "");
@@ -539,10 +539,11 @@ function render() {
 	}
 	$("rep-name").replaceChildren(pending ? el("span", { class: "spin" }) : "", pending ? "Joining " + joinWait.ssid + "\u2026" :
 		wifiUp ? st.uplink : staSsid ? staSsid : "Not connected to a Wi-Fi network");
-	$("rep-sub").textContent = pending ? "Router says: " + (st.travelmate || "starting") + ". This can take a minute." :
-		wifiUp ? "Address " + ((st.repeater || {}).ip || "pending") :
-		staSsid ? "Connected as a standby" + ((st.repeater || {}).ip ? " (address " + st.repeater.ip + ")" : "") + ". The cable is in use while it is plugged in." :
-		"Scan to join a hotel network or a phone hotspot.";
+	const repIp = (st.repeater || {}).ip;	/* figures and addresses are set in mono */
+	$("rep-sub").replaceChildren(...(pending ? ["Router says: " + (st.travelmate || "starting") + ". This can take a minute."] :
+		wifiUp ? ["Address ", repIp ? el("span", { class: "mono" }, repIp) : "pending"] :
+		staSsid ? ["Connected as a standby", ...(repIp ? [" (address ", el("span", { class: "mono" }, repIp), ")"] : []), ". The cable is in use while it is plugged in."] :
+		["Scan to join a hotel network or a phone hotspot."]));
 	$("rep-bars").replaceChildren(wifiUp ? bars(st.bars) : "");
 	const sl = $("savedlist");
 	sl.replaceChildren();

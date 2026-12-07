@@ -12,6 +12,12 @@ This fork adds three things to fivefold3's OpenWrt port for the Slate 7:
    push to the default branch. A default-branch build is published under
    [Releases](../../../releases/latest) (tag `travel-<date>-<commit>`); a PR or
    sync build is only the `travel-image` artifact of its run.
+   A full build (about 75 min) also caches an ImageBuilder with every package
+   it compiled. A later commit that differs only under `files/` or in docs
+   reuses it and just repacks the image (minutes, nothing compiled); anything
+   else, including the weekly sync, builds in full. `/etc/travel-release` in
+   the image names the commit and the path (`full` or `fast`). To force a
+   full build: Actions, Travel image build, Run workflow, tick `full`.
 
 ## What the sync covers and what it cannot
 
