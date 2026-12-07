@@ -1,6 +1,7 @@
 #!/bin/sh
 # Feeds /usr/bin/slate-panel.
-#   (no args)  tunnel=home|off|down|paused, uplink=NAME (empty if none),
+#   (no args)  tunnel=home|off|down|paused|signin|direct, mode=on|off (the
+#              switch itself), uplink=NAME (empty if none),
 #              bars=0-4 (-1 unless Wi-Fi), clients=N
 #   wifi       ssid=... and key=... of the first enabled AP on the lan network
 
@@ -27,8 +28,19 @@ if [ "$1" = wifi ]; then
 fi
 
 mode="$(cat /etc/home-tunnel.state 2>/dev/null)"
-if [ -f /tmp/home-tunnel.collision ]; then
+trm="$(jsonfilter -i /var/run/travelmate/travelmate.runtime.json -e '@.data.travelmate_status' 2>/dev/null)"
+case "$trm" in
+*"net cp"*) signin=1 ;;
+*) signin=0 ;;
+esac
+if [ "$signin" = 1 ]; then
+	# the hotel wants a sign-in before anything works
+	tunnel=signin
+elif [ -f /tmp/home-tunnel.collision ]; then
 	tunnel=paused
+elif [ "$mode" = on ] && [ -f /tmp/home-tunnel.portal ]; then
+	# home-tunnel guard went direct because the tunnel had no internet
+	tunnel=direct
 elif [ "$mode" = on ]; then
 	# "home" only while the tailnet is up and an exit node is really in use
 	if timeout 3 tailscale status --json 2>/dev/null | grep -q '"ExitNode": *true'; then
@@ -39,6 +51,7 @@ elif [ "$mode" = on ]; then
 else
 	tunnel=off
 fi
+echo "mode=${mode:-off}"
 echo "tunnel=$tunnel"
 
 uplink=

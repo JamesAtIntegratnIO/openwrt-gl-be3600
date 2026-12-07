@@ -3,9 +3,11 @@
 #   scan       write nearby networks to /tmp/slate-panel.scan, strongest first:
 #                bars|flag|radio|ssid    flag = inuse | saved | open | locked
 #   join N     join line N of the last scan (saved or open networks only)
-#   add RADIO KEYFILE SSID
+#   add RADIO KEYFILE SSID [MAC]
 #              save an uplink and join it. The passphrase is the first line of
-#              KEYFILE (deleted afterwards), empty for an open network.
+#              KEYFILE (deleted afterwards), empty for an open network. MAC makes
+#              the router present that hardware address to this network (for
+#              hotels that tie access to a device that already signed in).
 #   forget SSID
 # Uplinks are ordinary travelmate stations: wifi-iface sections in mode sta
 # on network trm_wwan, disabled until travelmate picks one.
@@ -108,8 +110,41 @@ scan() {
 	mv "$tmp" "$SCAN"
 }
 
-add() {	# radio, key, ssid
-	local radio="$1" key="$2" ssid="$3" s
+# travelmate keeps per-uplink extras (here: macaddr) in its own "uplink" section
+set_mac() {	# radio, ssid, mac ("" removes it)
+	local i=0 u=""
+
+	while uci -q get travelmate.@uplink[$i] >/dev/null; do
+		if [ "$(uci -q get travelmate.@uplink[$i].device)" = "$1" ] &&
+		   [ "$(uci -q get travelmate.@uplink[$i].ssid)" = "$2" ]; then
+			u="@uplink[$i]"
+			break
+		fi
+		i=$((i + 1))
+	done
+	if [ -z "$3" ]; then
+		[ -n "$u" ] && uci -q delete travelmate."$u".macaddr
+	else
+		if [ -z "$u" ]; then
+			uci add travelmate uplink >/dev/null
+			u="@uplink[-1]"
+			uci set travelmate."$u".device="$1"
+			uci set travelmate."$u".ssid="$2"
+			uci set travelmate."$u".enabled='1'
+		fi
+		uci set travelmate."$u".macaddr="$3"
+	fi
+	uci commit travelmate
+}
+
+add() {	# radio, key, ssid, [mac]
+	local radio="$1" key="$2" ssid="$3" mac="$4" s
+
+	case "$mac" in
+	'') ;;
+	[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]) ;;
+	*) echo "bad hardware address" >&2; return 1 ;;
+	esac
 
 	case "$radio" in radio[0-9]|radio[0-9][0-9]) ;; *) echo "bad radio" >&2; return 1 ;; esac
 	[ -n "$ssid" ] && [ "${#ssid}" -le 32 ] || { echo "bad ssid" >&2; return 1; }
@@ -117,7 +152,8 @@ add() {	# radio, key, ssid
 		echo "password must be 8 to 63 characters" >&2
 		return 1
 	fi
-	s="$(find_sta "$ssid")" || s="$(uci add wireless wifi-iface)"
+	local known=1
+	s="$(find_sta "$ssid")" || { known=0; s="$(uci add wireless wifi-iface)"; }
 	uci -q batch <<-EOT
 		set wireless.$s.device='$radio'
 		set wireless.$s.mode='sta'
@@ -128,11 +164,14 @@ add() {	# radio, key, ssid
 	if [ -n "$key" ]; then
 		uci set wireless."$s".encryption='sae-mixed'
 		uci set wireless."$s".key="$key"
+	elif [ "$known" = 1 ]; then
+		:	# rejoining a saved network: keep its stored password
 	else
 		uci set wireless."$s".encryption='none'
 		uci -q delete wireless."$s".key
 	fi
 	uci commit wireless
+	set_mac "$radio" "$ssid" "$mac"
 	/etc/init.d/travelmate restart
 }
 
@@ -154,7 +193,7 @@ join)
 add)
 	key="$(head -n 1 "$3" 2>/dev/null)"
 	rm -f "$3"
-	add "$2" "$key" "$4"
+	add "$2" "$key" "$4" "$5"
 	;;
 forget)
 	s="$(find_sta "$2")" || exit 1
@@ -163,7 +202,7 @@ forget)
 	/etc/init.d/travelmate restart
 	;;
 *)
-	echo "usage: $0 scan | join N | add RADIO KEYFILE SSID | forget SSID" >&2
+	echo "usage: $0 scan | join N | add RADIO KEYFILE SSID [MAC] | forget SSID" >&2
 	exit 2
 	;;
 esac
