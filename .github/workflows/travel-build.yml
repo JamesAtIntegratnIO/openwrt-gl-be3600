@@ -87,10 +87,13 @@ jobs:
           if [ "${{ steps.ib.outputs.cache-hit }}" = true ] && ls ib/*imagebuilder*.tar.zst >/dev/null 2>&1; then m=fast; else m=full; fi
           echo "fast=$([ $m = fast ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "### Build path: $m" >> "$GITHUB_STEP_SUMMARY"
-          # the image says which commit its files/ came from (the OpenWrt
-          # revision string stays that of the full build on the fast path)
+          # The image says which release it is (the OpenWrt revision string
+          # stays that of the full build on the fast path). The router's
+          # self-update compares "built" with the latest release's.
           mkdir -p files/etc
-          echo "${{ steps.plan.outputs.stamp }} $m" > files/etc/travel-release
+          printf 'tag=travel-%s\nbuilt=%s\npath=%s\nrepo=%s\n' "${{ steps.plan.outputs.stamp }}" \
+            "$(date -u +%s)" "$m" "$GITHUB_REPOSITORY" > files/etc/travel-release
+          cat files/etc/travel-release
 
       - name: Kernel patches apply
         if: steps.mode.outputs.fast != 'true'
@@ -206,6 +209,7 @@ jobs:
           cp $BIN/version.buildinfo out/ 2>/dev/null || true
           cp files/etc/travel-release out/travel-release.txt
           (cd out && sha256sum * > sha256sums.txt && cat sha256sums.txt)
+          for u in staging_dir/host/bin/usign ibx/staging_dir/host/bin/usign; do [ -x "$u" ] && echo "USIGN=$PWD/$u" >> "$GITHUB_ENV"; done; true
           {
             echo "kernel=$(sed -n 's/^LINUX_VERSION-6.18 = //p' target/linux/generic/kernel-6.18)"
             echo "stamp=${{ steps.plan.outputs.stamp }}"
@@ -219,6 +223,21 @@ jobs:
             grep -E '^(kernel|tailscale|travelmate|dropbear|dnsmasq|libmbedtls|libopenssl|hostapd|wpad|firewall4|slate-)' out/*.manifest || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # The router only installs a release whose sha256sums.txt carries this
+      # signature (public half: files/etc/travel/update.pub). PR runs get no
+      # secrets, so only branch, manual and sync builds are signed.
+      - name: Sign
+        if: github.event_name != 'pull_request'
+        env:
+          TRAVEL_SIGN_KEY: ${{ secrets.TRAVEL_SIGN_KEY }}
+        run: |
+          if [ -z "$TRAVEL_SIGN_KEY" ]; then echo "::warning::TRAVEL_SIGN_KEY is not set: this build is unsigned and routers will not self-install it"; exit 0; fi
+          [ -x "$USIGN" ] || { echo "::error::usign was not built"; exit 1; }
+          k="$RUNNER_TEMP/sign.key"; (umask 077; printf '%s\n' "$TRAVEL_SIGN_KEY" > "$k")
+          trap 'rm -f "$k"' EXIT
+          "$USIGN" -S -m out/sha256sums.txt -s "$k" -x out/sha256sums.txt.sig
+          "$USIGN" -V -m out/sha256sums.txt -p files/etc/travel/update.pub -x out/sha256sums.txt.sig
 
       - uses: actions/upload-artifact@v4
         with:
