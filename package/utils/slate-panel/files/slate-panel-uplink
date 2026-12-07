@@ -33,6 +33,8 @@ find_sta() {	# section name of the saved uplink with SSID $1
 scan_radio() {
 	local radio="$1" ifn="$2" out phy raw try tmpif="scan${1#radio}"
 
+	# a radio that needed the fallback once goes straight to it afterwards
+	[ -f "/tmp/slate-panel.iwscan.$radio" ] ||
 	out="$(iwinfo "$ifn" scan 2>/dev/null | awk -v radio="$radio" '
 		/ESSID: "/ { s = $0; sub(/^[^"]*"/, "", s); sub(/"$/, "", s); ssid = s }
 		/Signal: -/ { for (i = 1; i < NF; i++) if ($i == "Signal:") sig = $(i + 1) }
@@ -48,6 +50,7 @@ scan_radio() {
 	# ("Resource busy"); a short-lived station interface on the same phy works.
 	phy="$(iw dev "$ifn" info 2>/dev/null | sed -n 's/.*wiphy \([0-9]*\).*/phy\1/p')"
 	[ -n "$phy" ] || return
+	: > "/tmp/slate-panel.iwscan.$radio"
 	iw phy "$phy" interface add "$tmpif" type managed 2>/dev/null || return
 	ip link set "$tmpif" up 2>/dev/null
 	# the failed attempt above leaves the radio busy for a few seconds
