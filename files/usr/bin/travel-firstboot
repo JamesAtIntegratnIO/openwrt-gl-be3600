@@ -1,0 +1,61 @@
+#!/bin/sh
+# travel-firstboot: run once over ssh after flashing (ssh root@192.168.111.1).
+# Sets the secrets that are deliberately NOT baked into the image:
+# root password, your SSH key, the private SSID key, the side-screen PIN and
+# the Tailscale login.
+set -e
+
+echo "== 1/5 root password (used by LuCI)"
+passwd root
+
+echo "== 2/5 SSH public key (paste one line, e.g. ~/.ssh/id_ed25519.pub from your laptop)"
+read -r KEY
+case "$KEY" in ssh-*) ;; *) echo "that does not look like a public key"; exit 1 ;; esac
+mkdir -p /etc/dropbear
+grep -qxF "$KEY" /etc/dropbear/authorized_keys 2>/dev/null || echo "$KEY" >> /etc/dropbear/authorized_keys
+chmod 600 /etc/dropbear/authorized_keys
+uci set dropbear.@dropbear[0].PasswordAuth='off'
+uci set dropbear.@dropbear[0].RootPasswordAuth='off'
+uci commit dropbear
+
+echo "== 3/5 Wi-Fi key for SSID TravelAndChill (min 8 chars, NOT the old GL.iNet one)"
+read -rs PSK; echo
+[ "${#PSK}" -ge 8 ] || { echo "too short"; exit 1; }
+[ -n "$(uci -q show wireless | grep '=wifi-device')" ] || wifi config
+n=0
+for radio in $(uci show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-device$/\1/p"); do
+	iface="default_${radio}"
+	uci -q get wireless."$iface" >/dev/null || { uci set wireless."$iface"=wifi-iface; uci set wireless."$iface".device="$radio"; }
+	uci set wireless."$radio".country='US'
+	uci set wireless."$radio".disabled='0'
+	uci set wireless."$iface".network='lan'
+	uci set wireless."$iface".mode='ap'
+	uci set wireless."$iface".ssid='TravelAndChill'
+	uci set wireless."$iface".encryption='sae-mixed'
+	uci set wireless."$iface".ieee80211w='1'
+	uci set wireless."$iface".key="$PSK"
+	uci set wireless."$iface".disabled='0'
+	n=$((n+1))
+done
+[ "$n" -gt 0 ] || { echo "no radios found (check: iw phy; logread | grep ath12k)"; exit 1; }
+uci commit wireless
+
+echo "== 4/5 PIN for the side screen (4 to 8 digits; guards the tunnel switch and Wi-Fi QR)"
+read -rs PIN; echo
+case "$PIN" in *[!0-9]*|"") echo "digits only"; exit 1 ;; esac
+[ "${#PIN}" -ge 4 ] && [ "${#PIN}" -le 8 ] || { echo "4 to 8 digits"; exit 1; }
+( umask 077; printf '%s\n' "$PIN" > /etc/slate-panel.pin )
+
+echo "== 5/5 Tailscale (open the printed URL on your phone/Mac and approve)"
+/etc/init.d/tailscale enable
+/etc/init.d/tailscale start
+sleep 3
+tailscale up --hostname=travelandchill --accept-routes --accept-dns=false --ssh=false
+echo off > /etc/home-tunnel.state
+
+/etc/init.d/dropbear restart
+wifi reload
+echo
+echo "Done. Next: in the Tailscale admin console disable key expiry for travelandchill,"
+echo "then add your first uplink in LuCI > Services > Travelmate, and tap"
+echo "System > Custom Commands > 'Home tunnel ON'."

@@ -1,0 +1,67 @@
+name: Travel weekly security sync
+
+# Every Monday: merge official OpenWrt (kernel, core packages) and bump the
+# package feeds, build the image, and open a PR only if the build passes.
+# If the merge or the build fails, the run fails and GitHub emails you.
+
+on:
+  schedule:
+    - cron: '17 9 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      branch: ${{ steps.push.outputs.branch }}
+      changed: ${{ steps.push.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Sync
+        run: |
+          git config user.name "travel-sync"
+          git config user.email "travel-sync@users.noreply.github.com"
+          scripts/travel/sync-upstream.sh
+      - name: Push sync branch
+        id: push
+        run: |
+          if [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          b="sync/$(date -u +%Y-%m-%d)"
+          git push -f origin "HEAD:refs/heads/$b"
+          echo "branch=$b" >> "$GITHUB_OUTPUT"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: sync
+    if: needs.sync.outputs.changed == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/travel-build.yml
+    with:
+      ref: ${{ needs.sync.outputs.branch }}
+
+  pr:
+    needs: [sync, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Open PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ needs.sync.outputs.branch }}
+        run: |
+          gh pr create --repo "$GITHUB_REPOSITORY" --base "${{ github.event.repository.default_branch }}" \
+            --head "$BRANCH" --title "Security sync $BRANCH (build passed)" \
+            --body "Merges official OpenWrt and bumps package feeds. The image built from this branch is the \`travel-image\` artifact of run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. Flash its sysupgrade image, check Wi-Fi and the tunnel, then merge. Wi-Fi stack directories stay pinned to the port." \
+            || { echo "::error::Build passed but the PR could not be opened. Tick Settings > Actions > General > 'Allow GitHub Actions to create and approve pull requests', or open a PR from $BRANCH by hand."; exit 1; }
