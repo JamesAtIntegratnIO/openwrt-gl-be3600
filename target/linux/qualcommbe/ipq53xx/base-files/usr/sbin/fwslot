@@ -1,0 +1,102 @@
+#!/bin/sh
+# Firmware slots on the GL-BE3600. See /lib/upgrade/gl-be3600-slot.sh.
+
+. /lib/functions.sh
+. /lib/upgrade/common.sh 2>/dev/null
+. /lib/upgrade/nand.sh
+. /lib/upgrade/gl-be3600-slot.sh
+
+HOOKS=/etc/fwslot.d
+WAIT="${FWSLOT_WAIT:-300}"
+
+note() { logger -t fwslot "$*"; echo "$*"; }
+last() { echo "$1 $(date -u +%Y-%m-%dT%H:%M:%SZ) $2" > "$SLOT_STATE"; }
+
+status() {
+	local cur ubidev st o
+	cur="$(slot_current)"; ubidev="$(slot_ubidev)"; st="$(slot_state)"
+	echo "booted=${cur:-?}"
+	echo "state=$st"
+	if [ -n "$cur" ] && [ -n "$ubidev" ]; then
+		o="$(slot_other "$cur")"; set -- $(slot_ids "$o")
+		[ -n "$(slot_vol_name "$ubidev" "$1")" ] && echo "other=$o" || echo "other=none"
+	fi
+	echo "armed=$([ "$(slot_env_get slot_try)" = 1 ] && echo 1 || echo 0)"
+	echo "version=$(cat /etc/travel-release 2>/dev/null || sed -n "s/^DISTRIB_REVISION='\(.*\)'/\1/p" /etc/openwrt_release)"
+	[ -s "$SLOT_STATE" ] && echo "last=$(cat "$SLOT_STATE")"
+	return 0
+}
+
+# Is this boot good enough to keep? Management must be reachable; extra
+# checks can be dropped into /etc/fwslot.d (each must exit 0).
+healthy() {
+	local up h
+	ubus call system board >/dev/null 2>&1 || return 1
+	up="$(ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@.up')"
+	[ "$up" = "true" ] || return 1
+	pidof dropbear >/dev/null || return 1
+	pidof uhttpd >/dev/null || return 1
+	pidof rpcd >/dev/null || return 1
+	for h in "$HOOKS"/*; do
+		[ -x "$h" ] || continue
+		"$h" || { note "check $h failed"; return 1; }
+	done
+	return 0
+}
+
+# Run at the end of boot.
+boot() {
+	case "$(slot_state)" in
+	trial)
+		local t=0
+		note "trial boot of slot $(slot_current): checking health for up to ${WAIT}s"
+		while [ "$t" -lt "$WAIT" ]; do
+			if healthy; then
+				if slot_commit; then
+					slot_env_arm 0
+					last committed "slot $(slot_current)"
+					note "slot $(slot_current) is healthy and now the default"
+					return 0
+				fi
+				note "commit failed"
+				break
+			fi
+			sleep 10; t=$((t + 10))
+		done
+		last failed "slot $(slot_current) unhealthy, went back"
+		note "slot $(slot_current) did not pass; rebooting into the previous firmware"
+		sync
+		reboot
+		;;
+	committed)
+		# Back on the old slot although a trial was started: it failed.
+		if [ "$(slot_env_get slot_tried)" = 1 ]; then
+			slot_env_arm 0
+			grep -q "^failed" "$SLOT_STATE" 2>/dev/null ||
+				last failed "new firmware did not boot, still on slot $(slot_current)"
+			note "the new firmware did not come up; running the previous one"
+		fi
+		;;
+	esac
+	return 0
+}
+
+case "$1" in
+status|"") status ;;
+boot) boot ;;
+healthy) healthy && echo healthy || { echo unhealthy; exit 1; } ;;
+commit)
+	[ "$(slot_state)" = trial ] || { echo "nothing to commit (state $(slot_state))"; exit 0; }
+	slot_commit && slot_env_arm 0 && last committed "slot $(slot_current) (by hand)" && echo committed
+	;;
+try)
+	# Boot the other slot once; it becomes the default only if it is healthy.
+	[ "$(slot_state)" = committed ] || { echo "no second slot to try (state $(slot_state))"; exit 1; }
+	slot_env_arm 1 && echo "armed: the other slot boots once on the next reboot"
+	;;
+cancel)
+	slot_env_arm 0 && echo "trial cancelled"
+	;;
+*)
+	echo "usage: fwslot [status|healthy|commit|try|cancel]"; exit 1 ;;
+esac

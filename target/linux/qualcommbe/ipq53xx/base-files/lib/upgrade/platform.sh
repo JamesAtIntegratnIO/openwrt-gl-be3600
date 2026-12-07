@@ -1,5 +1,5 @@
 REQUIRE_IMAGE_METADATA=1
-RAMFS_COPY_BIN='dumpimage fitblk fit_check_sign'
+RAMFS_COPY_BIN='dumpimage fitblk fit_check_sign fw_setenv fw_printenv ubirename'
 
 gl_be6500_remove_oem_rootfs() {
 	local mtdnum
@@ -49,7 +49,10 @@ platform_do_upgrade() {
 		CI_UBIPART="rootfs"
 		gl_be6500_remove_oem_rootfs || return 1
 		gl_remove_oem_wifi_fw || return 1
-		nand_do_upgrade "$1"
+		# Writes the slot that is not running and arms a one-time
+		# trial boot of it (gl-be3600-slot.sh); falls back to the
+		# classic in-place install for an image without kernel-b.
+		slot_do_upgrade "$1"
 		;;
 	gl.inet,gl-be6500)
 		CI_UBIPART="rootfs"
@@ -96,7 +99,10 @@ platform_check_image() {
 		# (Measured: CONTROL is 23 bytes under glinet_gl-be3600, 0 under the
 		# board_name spelling. This is likely why the BE6500 arm is a bare
 		# "return 0".)
-		nand_do_platform_check "glinet_gl-be3600" "$1"
+		nand_do_platform_check "glinet_gl-be3600" "$1" || return 1
+		# No upgrade on top of a firmware that is still on trial: the
+		# slot it would overwrite is the only known-good one.
+		slot_check
 		;;
 	gl.inet,gl-be6500)
 		return 0
