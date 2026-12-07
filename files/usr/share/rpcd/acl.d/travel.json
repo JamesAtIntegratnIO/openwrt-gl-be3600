@@ -2,10 +2,34 @@
 	"travel": {
 		"description": "Travel page: uplink, home tunnel, Wi-Fi join code",
 		"read": {
-			"ubus": { "travel": [ "status", "scan", "qr", "allow_list" ] }
+			"ubus": {
+				"travel": [
+					"status",
+					"scan",
+					"qr",
+					"allow_list",
+					"update_status"
+				]
+			}
 		},
 		"write": {
-			"ubus": { "travel": [ "join", "forget", "tunnel", "wifi_set", "screen_set", "protect_set", "lists_update", "allow_add", "allow_del", "reboot" ] }
+			"ubus": {
+				"travel": [
+					"join",
+					"forget",
+					"tunnel",
+					"wifi_set",
+					"screen_set",
+					"protect_set",
+					"lists_update",
+					"allow_add",
+					"allow_del",
+					"reboot",
+					"update_check",
+					"update_install",
+					"update_set"
+				]
+			}
 		}
 	}
 }

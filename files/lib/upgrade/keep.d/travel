@@ -9,3 +9,5 @@
 /etc/travel-allow.list
 /etc/banip/banip.allowlist
 /etc/adblock/adblock.allowlist
+/etc/travel-update.pending
+/etc/travel-update.last

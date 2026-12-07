@@ -91,3 +91,23 @@ module for module against the python `qrcode` library.
 - Actions tab: enable workflows (GitHub disables them on new forks).
 - Settings > Actions > General: tick "Allow GitHub Actions to create and
   approve pull requests" so the weekly sync can open its PR.
+
+## Self-update
+
+`/usr/libexec/travel-update` (travel page, System, Firmware). Once a day, with
+real internet, the router reads `travel-release.txt` of the latest release and
+compares its `built` time with `/etc/travel-release`. Installing is one tap; by
+itself it installs only if `travel.update.auto` is `home`, the uplink is one of
+`travel.update.home`, and no Wi-Fi client is connected.
+
+Nothing is flashed unless all of these hold: `sha256sums.txt` verifies against
+`/etc/travel/update.pub` (CI signs with the `TRAVEL_SIGN_KEY` Actions secret,
+the only copy of the private key), the image's checksum is in that signed
+list, the signed release is newer than the running one, and `sysupgrade -T`
+accepts it. After the restart `/etc/init.d/travel-update-health` records
+whether LAN, Wi-Fi, DNS, firewall, Tailscale and the page service came back.
+
+The router has one firmware slot. A release that does not boot is recovered
+from the U-Boot page with a cable, which is why it never installs by itself
+away from home. If the signing key is lost: make a new pair, replace
+`files/etc/travel/update.pub`, and flash that release once by hand.

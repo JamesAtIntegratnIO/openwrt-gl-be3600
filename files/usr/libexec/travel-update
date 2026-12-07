@@ -1,0 +1,169 @@
+#!/bin/sh
+# Firmware self-update from this fork's GitHub releases.
+#   travel-update check     is a newer release published? (small download)
+#   travel-update fetch     download it, verify signature + checksum + board
+#   travel-update install   flash the verified image, settings kept
+#   travel-update auto      hourly from cron: daily check, and install by
+#                           itself only where the owner allowed it
+#   travel-update health    after an update: did the router come back whole?
+#   travel-update status    key=value state for the travel page
+#
+# Trust: CI signs sha256sums.txt with a usign key; the public half is
+# /etc/travel/update.pub in the image. Nothing is flashed unless that
+# signature verifies, the image's checksum is in the signed list, the signed
+# release is newer than the running one, and sysupgrade accepts it for this
+# board. This router has ONE firmware slot: a release that does not boot needs
+# the U-Boot recovery page and a cable. Hence: by itself only at home.
+REL=/etc/travel-release
+PUB=/etc/travel/update.pub
+DIR=/tmp/travel-update
+STATE=$DIR/state
+PENDING=/etc/travel-update.pending
+LAST=/etc/travel-update.last
+LOCK=/tmp/travel-update.lock
+SITE="${TRAVEL_UPDATE_SITE:-https://github.com}"	# override only for tests; the signature check still applies
+
+val() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n 1; }
+num() { case "$1" in ''|*[!0-9]*) echo 0 ;; *) echo "$1" ;; esac; }
+set_state() {	# key value ...; rewrites those keys, keeps the rest
+	mkdir -p "$DIR"; touch "$STATE"
+	while [ $# -ge 2 ]; do
+		sed -i "/^$1=/d" "$STATE"; echo "$1=$2" >> "$STATE"; shift 2
+	done
+}
+die() { set_state phase error error "$1"; logger -t travel-update "failed: $1"; exit 1; }
+get() { curl -fsSL -m "${3:-30}" --retry 2 -o "$2" "$1"; }
+online() { [ "$(curl -s -m 8 http://detectportal.firefox.com/success.txt 2>/dev/null)" = success ]; }
+
+repo="$(val $REL repo)"; tag="$(val $REL tag)"; built="$(num "$(val $REL built)")"
+case "$repo" in */*) ;; *) repo= ;; esac
+case "$repo" in *[!A-Za-z0-9._/-]*) repo= ;; esac
+
+parse_remote() {	# file -> rtag rbuilt, validated
+	rtag="$(val "$1" tag)"; rbuilt="$(num "$(val "$1" built)")"
+	case "$rtag" in travel-*) ;; *) return 1 ;; esac
+	case "$rtag" in *[!A-Za-z0-9._-]*) return 1 ;; esac
+	[ "$rbuilt" -gt 1700000000 ]
+}
+
+check() {
+	[ -n "$repo" ] && [ "$built" -gt 0 ] || die "this image does not say which release it is"
+	[ "$(date +%s)" -gt 1700000000 ] || die "the clock is not set yet"
+	online || die "no internet, or a sign-in page is in the way"
+	mkdir -p "$DIR"
+	get "$SITE/$repo/releases/latest/download/travel-release.txt" "$DIR/remote.txt" 20 \
+		|| die "could not reach the release page"
+	parse_remote "$DIR/remote.txt" || die "the release page gave no usable version"
+	if [ "$rbuilt" -gt "$built" ]; then
+		set_state phase available remote_tag "$rtag" checked "$(date +%s)" error ""
+	else
+		set_state phase current remote_tag "$rtag" checked "$(date +%s)" error ""
+	fi
+}
+
+fetch() {
+	[ -s "$PUB" ] || die "this image has no update key"
+	rtag="$(val $STATE remote_tag)"
+	case "$rtag" in travel-*) ;; *) die "check for an update first" ;; esac
+	case "$rtag" in *[!A-Za-z0-9._-]*) die "bad release name" ;; esac
+	base="$SITE/$repo/releases/download/$rtag"
+	set_state phase downloading error ""
+	cd "$DIR" || die "no space in memory"
+	rm -f sha256sums.txt sha256sums.txt.sig travel-release.txt ./*.bin
+	get "$base/sha256sums.txt" sha256sums.txt && get "$base/sha256sums.txt.sig" sha256sums.txt.sig \
+		&& get "$base/travel-release.txt" travel-release.txt || die "download failed"
+	usign -V -q -m sha256sums.txt -p "$PUB" -x sha256sums.txt.sig \
+		|| die "the release is not signed with this router's update key"
+	# from here on only what the signed list vouches for
+	grep -E '^[0-9a-f]{64}  travel-release\.txt$' sha256sums.txt | sha256sum -c -s - 2>/dev/null \
+		|| die "release description does not match the signed list"
+	parse_remote travel-release.txt && [ "$rtag" = "$(val $STATE remote_tag)" ] || die "release description is not usable"
+	[ "$rbuilt" -gt "$built" ] || die "that release is not newer than what is running"
+	img="$(sed -n 's/^[0-9a-f]\{64\}  \([A-Za-z0-9._-]*sysupgrade\.bin\)$/\1/p' sha256sums.txt | head -n 1)"
+	[ -n "$img" ] || die "the release has no upgrade image"
+	need=$(( $(awk '/^MemAvailable/ {print $2}' /proc/meminfo) / 1024 ))
+	[ "$need" -gt 160 ] || die "not enough free memory to stage the image"
+	get "$base/$img" "$img" 600 || die "image download failed"
+	grep -F "  $img" sha256sums.txt | sha256sum -c -s - 2>/dev/null || die "the image is damaged (checksum)"
+	sysupgrade -T "$DIR/$img" >/dev/null 2>&1 || die "the image is not for this router"
+	set_state phase verified image "$img" error ""
+	logger -t travel-update "verified $rtag"
+}
+
+install() {
+	img="$(val $STATE image)"; rtag="$(val $STATE remote_tag)"
+	[ "$(val $STATE phase)" = verified ] && [ -s "$DIR/$img" ] || die "nothing verified to install"
+	( cd "$DIR" && grep -F "  $img" sha256sums.txt | sha256sum -c -s - 2>/dev/null ) || die "the image changed after it was verified"
+	printf 'from=%s\nto=%s\nat=%s\n' "$tag" "$rtag" "$(date +%s)" > "$PENDING"
+	set_state phase installing
+	logger -t travel-update "installing $rtag over $tag"
+	sync
+	sysupgrade -q "$DIR/$img" || { rm -f "$PENDING"; die "sysupgrade refused the image"; }
+}
+
+uplink_name() { /usr/libexec/slate-panel-status 2>/dev/null | sed -n 's/^uplink=//p'; }
+home_list() { uci -q show travel.update | sed -n "s/^travel\.update\.home='\(.*\)'$/\1/p" | sed "s/' '/\n/g"; }
+at_home() {
+	local here
+	here="$(uplink_name)"; [ -n "$here" ] || return 1
+	home_list | grep -qxF "$here"
+}
+
+auto() {
+	case "$(val $STATE phase)" in downloading|installing) exit 0 ;; esac
+	[ -f "$PENDING" ] && exit 0
+	last="$(num "$(val $STATE checked)")"; now="$(date +%s)"
+	if [ $((now - last)) -ge 86400 ] || [ "$last" -gt "$now" ]; then
+		[ "$now" -gt 1700000000 ] && online || exit 0
+		( check ) || exit 0
+	fi
+	[ "$(val $STATE phase)" = available ] || exit 0
+	[ "$(uci -q get travel.update.auto)" = home ] || exit 0
+	at_home || exit 0
+	[ "$(/usr/libexec/slate-panel-status 2>/dev/null | sed -n 's/^clients=//p')" = 0 ] || exit 0
+	logger -t travel-update "at home with nobody connected: installing by itself"
+	( fetch ) && install
+}
+
+health() {	# run once after a boot that follows an install
+	[ -f "$PENDING" ] || exit 0
+	want="$(val $PENDING to)"; from="$(val $PENDING from)"
+	sleep "${1:-150}"
+	bad=""
+	[ "$tag" = "$want" ] || bad="$bad still on $tag;"
+	ubus list travel >/dev/null 2>&1 || bad="$bad travel page service;"
+	pidof dnsmasq >/dev/null || bad="$bad DNS;"
+	ubus list 'hostapd.*' 2>/dev/null | grep -q . || bad="$bad Wi-Fi;"
+	ip -4 addr show br-lan 2>/dev/null | grep -q 'inet ' || bad="$bad LAN address;"
+	[ -x /etc/init.d/tailscale ] && { pidof tailscaled >/dev/null || bad="$bad Tailscale;"; }
+	nft list table inet fw4 >/dev/null 2>&1 || bad="$bad firewall;"
+	printf 'result=%s\ntag=%s\nfrom=%s\nat=%s\ndetail=%s\n' "$([ -z "$bad" ] && echo ok || echo problems)" \
+		"$want" "$from" "$(date +%s)" "$bad" > "$LAST"
+	rm -f "$PENDING"
+	logger -t travel-update "after update to $want: ${bad:-all checks passed}"
+	# a two-slot layout can confirm the new slot here
+	[ -z "$bad" ] && [ -x /usr/libexec/travel-slot-good ] && /usr/libexec/travel-slot-good
+	exit 0
+}
+
+status() {
+	echo "tag=$tag"; echo "built=$built"; echo "path=$(val $REL path)"
+	echo "key=$([ -s "$PUB" ] && echo 1 || echo 0)"
+	for k in phase remote_tag checked error; do echo "$k=$(val $STATE $k)"; done
+	echo "auto=$(uci -q get travel.update.auto || echo off)"
+	echo "home=$(home_list | tr '\n' ',' | sed 's/,$//; s/,/, /g')"
+	echo "uplink=$(uplink_name)"
+	echo "at_home=$(at_home && echo 1 || echo 0)"
+	for k in result tag from at detail; do echo "last_$k=$(val $LAST $k)"; done
+	echo "pending=$([ -f "$PENDING" ] && echo 1 || echo 0)"
+}
+
+case "$1" in
+status) status ;;
+health) health "$2" ;;
+check|fetch|install|auto)
+	mkdir "$LOCK" 2>/dev/null || { [ "$1" = auto ] && exit 0; echo busy; exit 2; }
+	trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+	"$1" ;;
+*) echo "usage: travel-update check|fetch|install|auto|health|status" >&2; exit 64 ;;
+esac
