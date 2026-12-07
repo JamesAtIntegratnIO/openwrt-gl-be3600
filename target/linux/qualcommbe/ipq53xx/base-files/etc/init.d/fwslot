@@ -1,0 +1,9 @@
+#!/bin/sh /etc/rc.common
+# Mark a freshly installed firmware slot good, or go back to the old one.
+
+START=99
+
+boot() {
+	grep -q "gl-be3600" /proc/device-tree/compatible 2>/dev/null || return 0
+	( /usr/sbin/fwslot boot >/dev/null 2>&1 & )
+}

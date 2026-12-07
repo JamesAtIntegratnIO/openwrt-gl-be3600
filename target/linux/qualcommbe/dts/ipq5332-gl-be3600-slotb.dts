@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+/*
+ * GL-BE3600, firmware slot B. Same board, only the root device differs:
+ * slot B's squashfs is UBI volume id 4 (slot A: id 1, see the main DTS).
+ * The kernel only auto-creates a ubiblock for a volume *named* "rootfs",
+ * so slot B has to ask for its block device by id.
+ * See target/linux/qualcommbe/ipq53xx/base-files/lib/upgrade/gl-be3600-slot.sh
+ */
+#include "ipq5332-gl-be3600.dts"
+
+/ {
+	chosen {
+		bootargs-append = " ubi.block=0,4 root=/dev/ubiblock0_4 clk_ignore_unused";
+	};
+};

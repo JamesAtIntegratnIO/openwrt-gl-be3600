@@ -29,6 +29,29 @@ define Build/gl-nand-factory
 	rm -f $@.its
 endef
 
+# Second kernel FIT for the GL-BE3600's firmware slot B: the same kernel with
+# the slot-B DTB (root on UBI volume id 4), added to the sysupgrade tar as
+# "kernel-b". $@ is the tar; "kernel" in it stays the slot-A FIT, which is
+# also what a pre-slot sysupgrade and factory.bin install.
+define Build/gl-be3600-kernel-b
+	mkdir -p $@.kb/x
+	cp $(KDIR)/$(KERNEL_NAME) $@.kb/k
+	$(STAGING_DIR_HOST)/bin/lzma e $@.kb/k -lc1 -lp2 -pb2 $@.kb/k.lzma
+	$(TOPDIR)/scripts/mkits.sh \
+		-D $(DEVICE_NAME) -o $@.kb/k.its -k $@.kb/k.lzma -C lzma \
+		-d $(KDIR)/image-$(word 2,$(DEVICE_DTS)).dtb \
+		-a $(KERNEL_LOADADDR) -e $(if $(KERNEL_ENTRY),$(KERNEL_ENTRY),$(KERNEL_LOADADDR)) \
+		-c $(DEVICE_DTS_CONFIG) -A $(LINUX_KARCH) -v $(LINUX_VERSION)
+	PATH=$(LINUX_DIR)/scripts/dtc:$(PATH) mkimage -f $@.kb/k.its $@.kb/kernel-b
+	tar -C $@.kb/x -xf $@
+	cp $@.kb/kernel-b $@.kb/x/sysupgrade-$(if $(BOARD_NAME),$(BOARD_NAME),$(DEVICE_NAME))/kernel-b
+	tar -C $@.kb/x --sort=name --owner=0 --group=0 --numeric-owner \
+		$(if $(SOURCE_DATE_EPOCH),--mtime=@$(SOURCE_DATE_EPOCH)) \
+		-cf $@.new sysupgrade-$(if $(BOARD_NAME),$(BOARD_NAME),$(DEVICE_NAME))
+	mv $@.new $@
+	rm -r $@.kb
+endef
+
 define Build/gl-be9300-factory
 	$(TOPDIR)/scripts/mkits-qsdk-ipq-image.sh $@.its \
 		$(TOPDIR)/target/linux/qualcommbe/image/gl-be9300-factory.bootscript \
@@ -101,6 +124,12 @@ define Device/glinet_gl-be3600
 	# dual-config FIT.)
 	DEVICE_DTS_CONFIG := config@mi04.1-c2
 	SOC := ipq5332
+	# Two firmware slots (base-files/lib/upgrade/gl-be3600-slot.sh). The
+	# first DTS is slot A and what every single-kernel image uses; the
+	# second differs only in root= and goes into the tar as kernel-b.
+	DEVICE_DTS := ipq5332-gl-be3600 ipq5332-gl-be3600-slotb
+	KERNEL = kernel-bin | lzma | fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb
+	IMAGE/sysupgrade.bin = sysupgrade-tar | gl-be3600-kernel-b | append-metadata
 	# Stock GL firmware identifies as the bare QSDK reference-board compatible,
 	# so list it too - it is what lets stock sysupgrade accept factory.bin
 	# without -F. Consequence: any other AP-MI04.1-C2 design reporting that

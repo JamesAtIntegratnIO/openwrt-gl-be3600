@@ -1,0 +1,11 @@
+# GL-BE3600: before mount_root, make "rootfs_data" the running slot's overlay.
+
+gl_be3600_slot_data() {
+	grep -q "gl-be3600" /proc/device-tree/compatible 2>/dev/null || return 0
+	[ -f /lib/upgrade/gl-be3600-slot.sh ] || return 0
+	. /lib/functions.sh
+	. /lib/upgrade/gl-be3600-slot.sh
+	slot_fix_data
+}
+
+[ "$INITRAMFS" = "1" ] || boot_hook_add preinit_main gl_be3600_slot_data
