@@ -333,13 +333,23 @@ slot_do_upgrade() {
 	}
 
 	# Everything below must fit before anything is removed.
-	leb="$(cat /sys/class/ubi/$ubidev/usable_eb_size)"
+	# LEB size: "eraseblock_size" on the UBI device (usable_eb_size only
+	# exists per volume). An empty value must not reach the arithmetic:
+	# ash aborts the whole shell on a division by zero.
+	leb="$(cat /sys/class/ubi/$ubidev/eraseblock_size 2>/dev/null)"
+	avail="$(cat /sys/class/ubi/$ubidev/avail_eraseblocks 2>/dev/null)"
+	have="$(slot_vol_lebs "$ubidev" "$cd")"
+	case "$leb:$avail:$have" in
+	*[!0-9:]*|:*|*::*|*:) leb=0 ;;
+	esac
+	[ "$leb" -gt 0 ] || {
+		echo "slot: cannot read the UBI geometry; nothing changed"
+		nand_do_upgrade_failed
+	}
 	need=$(( (klen + leb - 1) / leb + (rlen + leb - 1) / leb + SLOT_DATA_LEBS ))
-	avail="$(cat /sys/class/ubi/$ubidev/avail_eraseblocks)"
 	for id in $tk $tr $td; do
 		avail=$(( avail + $(slot_vol_lebs "$ubidev" "$id") ))
 	done
-	have="$(slot_vol_lebs "$ubidev" "$cd")"
 	[ "$have" -gt "$SLOT_DATA_LEBS" ] && avail=$(( avail + have - SLOT_DATA_LEBS ))
 	if [ "$need" -gt "$avail" ]; then
 		echo "slot: image needs $need blocks, only $avail free; nothing changed"
