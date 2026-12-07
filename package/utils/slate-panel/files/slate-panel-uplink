@@ -38,12 +38,13 @@ scan_radio() {
 	# a radio that needed the fallback once goes straight to it afterwards
 	[ -f "/tmp/slate-panel.iwscan.$radio" ] ||
 	out="$(iwinfo "$ifn" scan 2>/dev/null | awk -v radio="$radio" '
+		/Address: / { bssid = tolower($NF) }
 		/ESSID: "/ { s = $0; sub(/^[^"]*"/, "", s); sub(/"$/, "", s); ssid = s }
 		/Channel: / { for (i = 1; i < NF; i++) if ($i == "Channel:") ch = $(i + 1) + 0 }
 		/Signal: -/ { for (i = 1; i < NF; i++) if ($i == "Signal:") sig = $(i + 1) }
 		/Encryption:/ {
 			kind = ch <= 14 ? "b" : (ch >= 52 && ch <= 144) ? "d" : "a"
-			if (ssid != "") print sig "|" ($2 == "none" ? "open" : "locked") "|" radio "|" kind "|" ssid
+			if (ssid != "") print sig "|" ($2 == "none" ? "open" : "locked") "|" radio "|" kind "|" bssid "|" ssid
 			ssid = ""
 		}')"
 	if [ -n "$out" ]; then
@@ -65,10 +66,10 @@ scan_radio() {
 	echo "$raw" | awk -v radio="$radio" '
 		function flush() {
 			kind = freq < 3000 ? "b" : (freq >= 5250 && freq <= 5730) ? "d" : "a"
-			if (ssid != "") print sig "|" (sec ? "locked" : "open") "|" radio "|" kind "|" ssid
+			if (ssid != "") print sig "|" (sec ? "locked" : "open") "|" radio "|" kind "|" bssid "|" ssid
 			ssid = ""; sec = 0
 		}
-		/^BSS / { flush() }
+		/^BSS / { flush(); bssid = tolower(substr($2, 1, 17)) }
 		/^\tfreq: / { freq = int($2) }
 		/^\tsignal: / { sig = int($2) }
 		/^\tSSID: / { ssid = $0; sub(/^\tSSID: /, "", ssid) }
@@ -94,26 +95,30 @@ scan() {
 		ifn="$(ubus call network.wireless status 2>/dev/null | jsonfilter -e "@.$radio.interfaces[0].ifname")"
 		[ -n "$ifn" ] || continue
 		scan_radio "$radio" "$ifn"
-	done | sort -t'|' -k1,1nr | CUR="$cur" awk -v savedf="$tmp.saved" -v ownf="$tmp.own" -v dfsf="$tmp.dfs" '
+	done | sort -t'|' -k1,1nr | CUR="$cur" awk -v savedf="$tmp.saved" -v ownf="$tmp.own" -v dfsf="$tmp.dfs" -v pinf="$tmp.pin" '
 		BEGIN {
 			while ((getline l < savedf) > 0) saved[l] = 1
 			while ((getline l < ownf) > 0) own[l] = 1
 		}
-		# Input is strongest first: sig|enc|radio|kind|ssid, kind a = 5 GHz,
-		# b = 2.4 GHz, d = 5 GHz on a radar (DFS) channel. A network heard on
-		# several radios is joined on the best kind: solid 5 GHz, then 2.4 GHz,
-		# then weak 5 GHz, and a radar channel only when nothing else exists
-		# (our own access point cannot follow the uplink onto a radar channel).
+		# Input is strongest first: sig|enc|radio|kind|bssid|ssid, one line per
+		# access point heard. kind a = 5 GHz, b = 2.4 GHz, d = 5 GHz on a radar
+		# (DFS) channel. Our own access point shares the radio with the uplink
+		# and cannot follow it onto a radar channel, so per network pick the
+		# best access point: solid 5 GHz, then 2.4 GHz, then weak 5 GHz, and a
+		# radar channel only when nothing else carries it.
 		{
 			p = index($0, "|"); sig = substr($0, 1, p - 1) + 0; r = substr($0, p + 1)
 			p = index(r, "|"); enc = substr(r, 1, p - 1); r = substr(r, p + 1)
 			p = index(r, "|"); radio = substr(r, 1, p - 1); r = substr(r, p + 1)
-			p = index(r, "|"); kind = substr(r, 1, p - 1); ssid = substr(r, p + 1)
+			p = index(r, "|"); kind = substr(r, 1, p - 1); r = substr(r, p + 1)
+			p = index(r, "|"); bssid = substr(r, 1, p - 1); ssid = substr(r, p + 1)
 			if (ssid in own) next
+			if (kind == "d") radar[ssid, radio] = 1
 			score = kind == "d" ? 0 : kind == "b" ? 2 : sig >= -72 ? 3 : 1
 			if (!(ssid in best)) { order[++n] = ssid; top[ssid] = sig }
 			if (!(ssid in best) || score > best[ssid]) {
-				best[ssid] = score; bradio[ssid] = radio; benc[ssid] = enc; bkind[ssid] = kind
+				best[ssid] = score; bradio[ssid] = radio; benc[ssid] = enc
+				bkind[ssid] = kind; bbssid[ssid] = bssid
 			}
 		}
 		END {
@@ -123,12 +128,18 @@ scan() {
 				else if (ssid in saved) flag = "saved"
 				bars = sig >= -55 ? 4 : sig >= -67 ? 3 : sig >= -75 ? 2 : sig >= -85 ? 1 : 0
 				print bars "|" flag "|" bradio[ssid] "|" ssid
+				# radar-only network: our access point on that radio goes off
 				if (bkind[ssid] == "d") print bradio[ssid] "|" ssid > dfsf
+				# some of its access points are on radar channels: stay on
+				# the chosen one instead of roaming onto those
+				else if ((ssid, bradio[ssid]) in radar) print bradio[ssid] "|" bbssid[ssid] "|" ssid > pinf
 			}
 		}' > "$tmp"
 	rm -f "$tmp.saved" "$tmp.own"
 	[ -f "$tmp.dfs" ] || : > "$tmp.dfs"
+	[ -f "$tmp.pin" ] || : > "$tmp.pin"
 	mv "$tmp.dfs" "$SCAN.dfs"
+	mv "$tmp.pin" "$SCAN.pin"
 	mv "$tmp" "$SCAN"
 }
 
@@ -149,7 +160,7 @@ trm_uplink() {	# radio, ssid -> prints "@uplink[N]" if present
 	return 1
 }
 
-set_uplink() {	# radio, ssid, mac ("" removes a stored one)
+set_uplink() {	# radio, ssid, mac ("" removes a stored one), bssid (same)
 	local u
 
 	if ! u="$(trm_uplink "$1" "$2")"; then
@@ -163,6 +174,11 @@ set_uplink() {	# radio, ssid, mac ("" removes a stored one)
 		uci set travelmate."$u".macaddr="$3"
 	else
 		uci -q delete travelmate."$u".macaddr
+	fi
+	if [ -n "$4" ]; then
+		uci set travelmate."$u".bssid="$4"
+	else
+		uci -q delete travelmate."$u".bssid
 	fi
 	uci commit travelmate
 }
@@ -194,7 +210,7 @@ ap_for_uplink() {	# radio, ssid
 }
 
 add() {	# radio, key, ssid, [mac]
-	local radio="$1" key="$2" ssid="$3" mac="$4" s old u
+	local radio="$1" key="$2" ssid="$3" mac="$4" s old u pin
 
 	case "$mac" in
 	'') ;;
@@ -232,8 +248,20 @@ add() {	# radio, key, ssid, [mac]
 		uci -q delete wireless."$s".key
 	fi
 	ap_for_uplink "$radio" "$ssid"
+	# pinned access point, if the last scan said this network needs one
+	pin="$(awk -v r="$radio" -v s="$ssid" '{
+		p = index($0, "|"); a = substr($0, 1, p - 1); rest = substr($0, p + 1)
+		p = index(rest, "|"); b = substr(rest, 1, p - 1)
+		if (a == r && substr(rest, p + 1) == s) { print b; exit }
+	}' "$SCAN.pin" 2>/dev/null)"
+	if [ -n "$pin" ]; then
+		uci set wireless."$s".bssid="$pin"
+		logger -t slate-panel "uplink '$ssid' has access points on radar channels: staying on $pin"
+	else
+		uci -q delete wireless."$s".bssid
+	fi
 	uci commit wireless
-	set_uplink "$radio" "$ssid" "$mac"
+	set_uplink "$radio" "$ssid" "$mac" "$pin"
 	/etc/init.d/travelmate restart
 }
 
