@@ -27,6 +27,7 @@ status() {
 	read -r up _ < /proc/uptime
 	json_add_int uptime "${up%%.*}"
 	json_add_string travelmate "$(jsonfilter -i /var/run/travelmate/travelmate.runtime.json -e '@.data.travelmate_status' 2>/dev/null)"
+	json_add_string station "$(jsonfilter -i /var/run/travelmate/travelmate.runtime.json -e '@.data.station_id' 2>/dev/null)"
 	json_add_string wifi_ssid "$(/usr/libexec/slate-panel-status wifi 2>/dev/null | sed -n 's/^ssid=//p')"
 	read -r load _ < /proc/loadavg
 	json_add_string load "$load"
