@@ -134,6 +134,8 @@ body[data-tab=internet] #clash { display:none; }
 .pwwrap input { padding-right:64px; }
 .pwwrap button { position:absolute; right:3px; top:3px; bottom:3px; padding:0 10px; background:transparent; border-color:transparent; color:var(--dim); }
 /* the system has no animation: "busy" is a small square beside the word */
+.row.wrap { flex-wrap:wrap; } .row.wrap > .grow { flex:1 1 15rem; }
+select.fit { width:auto; max-width:100%; }
 .spin { display:inline-block; width:8px; height:8px; background:var(--dim); border-radius:2px; vertical-align:1px; margin-right:var(--s3); }
 
 /* the path from the internet to your devices: neutral unless there is a verdict */
@@ -309,16 +311,16 @@ dialog .actions { display:flex; gap:var(--s3); justify-content:flex-end; margin-
 			</div>
 			<div class="card">
 				<h2>Firmware</h2>
-				<div class="row">
+				<div class="row wrap">
 					<div class="grow"><div class="name" id="up-name">This router's firmware</div><div class="sub mono" id="s-ver"></div><div class="sub" id="up-sub"></div></div>
 					<span class="pill hidden" id="up-pill"></span>
 					<button type="button" id="up-check">Check now</button>
 					<button type="button" class="primary hidden" id="up-go">Install</button>
 				</div>
-				<div class="row">
+				<div class="row wrap">
 					<div class="grow"><label for="up-auto" style="margin:0">Install updates by itself</label>
 						<div class="sub" id="up-auto-sub"></div></div>
-					<select id="up-auto" style="width:auto">
+					<select id="up-auto" class="fit">
 						<option value="off">Never, I'll tap Install</option>
 						<option value="home">Only at home, when nobody is connected</option>
 					</select>
