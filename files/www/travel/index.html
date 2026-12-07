@@ -134,6 +134,8 @@ body[data-tab=internet] #clash { display:none; }
 .pwwrap input { padding-right:64px; }
 .pwwrap button { position:absolute; right:3px; top:3px; bottom:3px; padding:0 10px; background:transparent; border-color:transparent; color:var(--dim); }
 /* the system has no animation: "busy" is a small square beside the word */
+.row.wrap { flex-wrap:wrap; } .row.wrap > .grow { flex:1 1 15rem; }
+select.fit { width:auto; max-width:100%; }
 .spin { display:inline-block; width:8px; height:8px; background:var(--dim); border-radius:2px; vertical-align:1px; margin-right:var(--s3); }
 
 /* the path from the internet to your devices: neutral unless there is a verdict */
@@ -307,7 +309,24 @@ dialog .actions { display:flex; gap:var(--s3); justify-content:flex-end; margin-
 				<div class="stat"><span class="sub">Load</span><b id="s-load"></b></div>
 				<div class="stat"><span class="sub">Temperature</span><b id="s-temp"></b></div>
 			</div>
-			<div class="card"><h2>Firmware</h2><div class="name" id="s-ver"></div></div>
+			<div class="card">
+				<h2>Firmware</h2>
+				<div class="row wrap">
+					<div class="grow"><div class="name" id="up-name">This router's firmware</div><div class="sub mono" id="s-ver"></div><div class="sub" id="up-sub"></div></div>
+					<span class="pill hidden" id="up-pill"></span>
+					<button type="button" id="up-check">Check now</button>
+					<button type="button" class="primary hidden" id="up-go">Install</button>
+				</div>
+				<div class="row wrap">
+					<div class="grow"><label for="up-auto" style="margin:0">Install updates by itself</label>
+						<div class="sub" id="up-auto-sub"></div></div>
+					<select id="up-auto" class="fit">
+						<option value="off">Never, I'll tap Install</option>
+						<option value="home">Only at home, when nobody is connected</option>
+					</select>
+				</div>
+				<div class="sub hidden" id="up-last" style="margin-top:12px"></div>
+			</div>
 			<form class="card" id="screenform">
 				<h2>Side screen</h2>
 				<label for="s-bri">Brightness</label>
@@ -463,6 +482,7 @@ function show(tab) {
 	history.replaceState(null, "", "#" + tab + (DEMO ? "?demo" : ""));
 	if (tab === "wireless") loadQr();
 	if (tab === "vpn") loadAllow();
+	if (tab === "system") loadUpdate();
 }
 document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => show(b.dataset.tab)));
 
@@ -632,6 +652,61 @@ async function refresh() {
 	try { st = await call("status"); render(); } catch (e) { /* shown by showLogin or next poll */ }
 }
 
+/* --- firmware updates ---------------------------------------------------- */
+let up = {}, upTimer = 0;
+function relName(t) { return (t || "").replace(/^travel-/, ""); }
+function renderUpdate() {
+	const busy = up.phase === "downloading" || up.phase === "installing";
+	$("up-name").textContent = up.tag ? "Release " + relName(up.tag) : "This router's firmware";
+	const sub = !up.tag ? "This build does not say which release it is, so it cannot update itself. Flash a release once by hand."
+		: !up.key ? "This build has no update key, so it cannot verify a release."
+		: up.phase === "downloading" ? "Downloading and verifying " + relName(up.remote_tag) + "\u2026"
+		: up.phase === "installing" ? "Installing " + relName(up.remote_tag) + ". The router restarts and is back in about 3 minutes."
+		: up.phase === "verified" ? relName(up.remote_tag) + " is downloaded and verified."
+		: up.phase === "available" ? "Release " + relName(up.remote_tag) + " is available."
+		: up.phase === "error" ? "Could not update: " + (up.error || "unknown reason") + "."
+		: up.phase === "current" ? "Up to date. Checked " + ago(up.checked, up.now) + "."
+		: "Not checked since the router started.";
+	$("up-sub").replaceChildren(busy ? el("span", { class: "spin" }) : "", sub);
+	pill($("up-pill"), up.phase === "available" || up.phase === "verified" ? "Update ready" : up.phase === "error" ? "Failed" : "",
+		up.phase === "error" ? "red" : "amber");
+	$("up-check").disabled = busy || !up.tag;
+	$("up-go").classList.toggle("hidden", !(up.phase === "available" || up.phase === "verified"));
+	$("up-go").textContent = "Install " + relName(up.remote_tag);
+	if (document.activeElement !== $("up-auto")) $("up-auto").value = up.auto === "home" ? "home" : "off";
+	$("up-auto-sub").textContent = up.auto !== "home" ? "A release that fails to start needs a cable and the recovery page, so on the road it only tells you."
+		: up.home ? "Home is " + up.home + "." + (up.at_home ? " The router is there now." : " Elsewhere it only tells you.")
+		: "No home network chosen yet. Pick this again while the router is on your home network.";
+	const last = $("up-last");
+	last.classList.toggle("hidden", !up.last_result);
+	if (up.last_result) last.textContent = up.last_result === "ok"
+		? "Last update: " + relName(up.last_tag) + ", " + ago(up.last_at, up.now) + ". All checks passed after the restart."
+		: "Last update: " + relName(up.last_tag) + " finished with problems (" + (up.last_detail || "").replace(/;\s*$/, "") + ").";
+	clearTimeout(upTimer);
+	if (busy) upTimer = setTimeout(loadUpdate, 3000);
+}
+async function loadUpdate() {
+	try { up = await call("update_status"); renderUpdate(); } catch (e) { /* router restarting, or signed out */ if (up.phase === "installing") upTimer = setTimeout(loadUpdate, 5000); }
+}
+$("up-check").addEventListener("click", async () => {
+	$("up-check").disabled = true; $("up-check").textContent = "Checking\u2026";
+	try { up = await call("update_check"); renderUpdate(); } catch (e) { toast("Check failed: " + e.message); }
+	$("up-check").textContent = "Check now";
+});
+$("up-go").addEventListener("click", async () => {
+	if (!await ask("Install " + relName(up.remote_tag) + "?",
+		"The router downloads the release, checks its signature, then restarts. Everyone on its Wi-Fi is offline for about 3 minutes. Settings are kept. " +
+		"If the new release does not start, recovery needs a cable and the recovery page, so do this where you could live without the router for a while.", "Install")) return;
+	await call("update_install");
+	up.phase = "downloading"; renderUpdate();
+});
+$("up-auto").addEventListener("change", async () => {
+	const v = $("up-auto").value;
+	try { up = await call("update_set", v === "home" ? { auto: "home", home: "here" } : { auto: "off" }); renderUpdate(); }
+	catch (e) { toast(e.message); }
+	if (up.ok === false) { toast(up.error); loadUpdate(); }
+});
+
 /* --- actions ------------------------------------------------------------ */
 $("scan").addEventListener("click", async () => {
 	const btn = $("scan"), box = $("nets");
@@ -775,6 +850,9 @@ async function loadQr() {
 
 /* --- demo data for previews (?demo), never used on the router ------------ */
 function demo(method) {
+	if (method.startsWith("update_")) return { tag: "travel-2026.12.07-bbbebcf", built: 1796650000, path: "full", key: true, phase: "available",
+		remote_tag: "travel-2026.12.09-1a2b3c4", checked: 1796700000, now: 1796711000, error: "", auto: "home", home: "HomeWiFi",
+		uplink: "Marriott_Guest", at_home: false, last_result: "ok", last_tag: "travel-2026.12.07-bbbebcf", last_at: 1796660000, last_detail: "", pending: false };
 	if (method === "status") return {
 		tunnel: (location.search.match(/t=(\w+)/) || [])[1] || "home", mode: "on", uplink: "Marriott_Guest", bars: 3, clients: 3, tailscale: "Running", clash: "",
 		hostname: "travelandchill", version: "OpenWrt SNAPSHOT (travel build)", uptime: 93784, load: "0.08",
