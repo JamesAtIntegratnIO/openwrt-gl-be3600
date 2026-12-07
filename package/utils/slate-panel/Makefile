@@ -1,13 +1,13 @@
 #
 # slate-panel: travel-router panel for the GL.iNet Slate 7 (GL-BE3600) side
 # screen: tunnel/uplink status, and behind a PIN a tunnel switch and a Wi-Fi
-# join QR code. Reuses the glyph bitmaps generated for slate-spinner.
+# join QR code. Fonts: scripts/travel/gen-panel-font.py.
 #
 
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=slate-panel
-PKG_RELEASE:=1
+PKG_RELEASE:=3
 PKG_LICENSE:=GPL-2.0-or-later
 
 include $(INCLUDE_DIR)/package.mk
@@ -34,7 +34,6 @@ endef
 define Build/Prepare
 	mkdir -p $(PKG_BUILD_DIR)
 	$(CP) ./src/* $(PKG_BUILD_DIR)/
-	$(CP) ../slate-spinner/src/font_data.h $(PKG_BUILD_DIR)/
 endef
 
 define Build/Compile
@@ -47,6 +46,8 @@ define Package/slate-panel/install
 	$(INSTALL_DIR) $(1)/usr/bin $(1)/usr/libexec $(1)/etc/init.d $(1)/etc/config
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/slate-panel $(1)/usr/bin/
 	$(INSTALL_BIN) ./files/slate-panel-status $(1)/usr/libexec/
+	$(INSTALL_BIN) ./files/slate-panel-uplink $(1)/usr/libexec/
+	$(INSTALL_BIN) ./files/slate-panel-portal $(1)/usr/libexec/
 	$(INSTALL_BIN) ./files/slate-panel.init $(1)/etc/init.d/slate-panel
 	$(INSTALL_CONF) ./files/slate-panel.config $(1)/etc/config/slate-panel
 endef

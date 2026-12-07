@@ -1,0 +1,7 @@
+#!/bin/sh
+# Check for a hotel sign-in page as soon as the Wi-Fi uplink comes up or goes.
+[ "$INTERFACE" = "$(uci -q get travelmate.global.trm_iface || echo trm_wwan)" ] || exit 0
+case "$ACTION" in
+ifup) ( sleep 3; /usr/libexec/slate-panel-portal; /usr/bin/home-tunnel guard ) >/dev/null 2>&1 & ;;
+ifdown) /usr/libexec/slate-panel-portal >/dev/null 2>&1 ;;
+esac

@@ -1,0 +1,350 @@
+#!/bin/sh
+# rpcd plugin behind the travel web page (/www/travel). ubus object "travel".
+# Access is granted by /usr/share/rpcd/acl.d/travel.json to logged-in sessions.
+
+. /usr/share/libubox/jshn.sh
+
+UPLINK=/usr/libexec/slate-panel-uplink
+SCAN=/tmp/slate-panel.scan
+
+status() {
+	local k v state up load t s r ifn band assoc mac ip name
+
+	json_init
+	while IFS='=' read -r k v; do
+		case "$k" in
+		tunnel|uplink|mode|portal_url) json_add_string "$k" "$v" ;;
+		bars|clients) json_add_int "$k" "$v" ;;
+		esac
+	done <<-EOT
+		$(/usr/libexec/slate-panel-status 2>/dev/null)
+	EOT
+	state="$(timeout 3 tailscale status --json 2>/dev/null | jsonfilter -e '@.BackendState')"
+	json_add_string tailscale "${state:-stopped}"
+	json_add_string clash "$(cat /tmp/home-tunnel.collision 2>/dev/null)"
+	json_add_string hostname "$(uci -q get system.@system[0].hostname)"
+	json_add_string version "$(. /etc/openwrt_release 2>/dev/null; echo "$DISTRIB_DESCRIPTION")"
+	read -r up _ < /proc/uptime
+	json_add_int uptime "${up%%.*}"
+	json_add_string travelmate "$(jsonfilter -i /var/run/travelmate/travelmate.runtime.json -e '@.data.travelmate_status' 2>/dev/null)"
+	json_add_string station "$(jsonfilter -i /var/run/travelmate/travelmate.runtime.json -e '@.data.station_id' 2>/dev/null)"
+	json_add_string wifi_ssid "$(/usr/libexec/slate-panel-status wifi 2>/dev/null | sed -n 's/^ssid=//p')"
+	read -r load _ < /proc/loadavg
+	json_add_string load "$load"
+	json_add_int mem_total "$(awk '/^MemTotal/ {print $2}' /proc/meminfo)"
+	json_add_int mem_free "$(awk '/^MemAvailable/ {print $2}' /proc/meminfo)"
+	t="$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)"
+	json_add_int temp "$(( ${t:-0} / 1000 ))"
+	json_add_int brightness "$(uci -q get slate-panel.main.brightness || echo 5)"
+	json_add_int screen_timeout "$(uci -q get slate-panel.main.timeout || echo 60)"
+	json_add_boolean pin_set "$([ -s /etc/slate-panel.pin ] && echo 1 || echo 0)"
+
+	# uplinks: wired WAN, Wi-Fi repeater, anything else carrying the default route
+	json_add_object wan
+	json_add_string ip "$(ubus call network.interface.wan status 2>/dev/null | jsonfilter -e '@["ipv4-address"][0].address')"
+	json_add_boolean up "$(ubus call network.interface.wan status 2>/dev/null | jsonfilter -e '@.up' | grep -q true && echo 1 || echo 0)"
+	json_close_object
+	json_add_object repeater
+	json_add_string ip "$(ubus call network.interface.trm_wwan status 2>/dev/null | jsonfilter -e '@["ipv4-address"][0].address')"
+	json_close_object
+
+	# our own Wi-Fi, one entry per radio
+	assoc=""
+	json_add_array radios
+	for s in $(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-iface$/\1/p"); do
+		[ "$(uci -q get wireless."$s".mode)" = ap ] || continue
+		r="$(uci -q get wireless."$s".device)"
+		ifn="$(ubus call network.wireless status 2>/dev/null | jsonfilter -e "@.$r.interfaces[@.config.mode='ap'].ifname" | head -n 1)"
+		band="$(uci -q get wireless."$r".band)"
+		json_add_object
+		json_add_string radio "$r"
+		json_add_string band "$band"
+		json_add_string ssid "$(uci -q get wireless."$s".ssid)"
+		json_add_boolean enabled "$([ "$(uci -q get wireless."$r".disabled)" = 1 ] || [ "$(uci -q get wireless."$s".disabled)" = 1 ] && echo 0 || echo 1)"
+		json_add_string channel "$([ -n "$ifn" ] && iwinfo "$ifn" info 2>/dev/null | sed -n 's/.*Channel: \([0-9]*\).*/\1/p')"
+		json_close_object
+		[ -n "$ifn" ] && assoc="$assoc$(iwinfo "$ifn" assoclist 2>/dev/null | awk -v b="$band" '/dBm/ {print tolower($1) "=" b}')
+"
+	done
+	json_close_array
+
+	json_add_array devices
+	while read -r _ mac ip name _; do
+		[ -n "$ip" ] || continue
+		band="$(echo "$assoc" | sed -n "s/^$mac=//p" | head -n 1)"
+		json_add_object
+		json_add_string name "$name"
+		json_add_string ip "$ip"
+		json_add_string mac "$mac"
+		json_add_string via "${band:-}"
+		json_close_object
+	done < /tmp/dhcp.leases 2>/dev/null
+	json_close_array
+	json_add_array saved
+	for s in $(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-iface$/\1/p"); do
+		[ "$(uci -q get wireless."$s".mode)" = sta ] && json_add_string "" "$(uci -q get wireless."$s".ssid)"
+	done
+	json_close_array
+
+	# protection: what the router blocks for everyone behind it
+	json_add_object protect
+	json_add_boolean banip "$([ "$(uci -q get banip.global.ban_enabled)" = 1 ] && echo 1 || echo 0)"
+	json_add_boolean banip_installed "$([ -x /etc/init.d/banip ] && echo 1 || echo 0)"
+	json_add_string banip_status "$(jsonfilter -i /var/run/banIP/banIP.runtime.json -e '@.status' 2>/dev/null)"
+	v="$(jsonfilter -i /var/run/banIP/banIP.runtime.json -e '@.element_count' 2>/dev/null)"
+	# "226 721 (chains: 7, sets: 21, rules: 53)": the digits before the "("
+	v="$(echo "${v%%(*}" | tr -cd '0-9')"
+	json_add_int banip_count "${v:-0}"
+	json_add_boolean adblock "$([ "$(uci -q get adblock.global.adb_enabled)" = 1 ] && echo 1 || echo 0)"
+	json_add_boolean adblock_installed "$([ -x /etc/init.d/adblock ] && echo 1 || echo 0)"
+	json_add_string adblock_status "$(jsonfilter -i /var/run/adblock/adblock.runtime.json -e '@.adblock_status' 2>/dev/null)"
+	v="$(jsonfilter -i /var/run/adblock/adblock.runtime.json -e '@.blocked_domains' 2>/dev/null | tr -cd '0-9')"
+	json_add_int adblock_count "${v:-0}"
+	v="$(cat /etc/travel-lists.stamp 2>/dev/null)"
+	json_add_int lists_updated "${v:-0}"
+	json_add_int now "$(date +%s)"
+	json_add_boolean updating "$([ -d /tmp/travel-lists.lock ] && echo 1 || echo 0)"
+	v="$(uci -q show firewall | sed -n "s/^firewall\.\(@zone\[[0-9]*\]\)\.name='wan'$/\1/p" | head -n 1)"
+	json_add_string wan_input "$(uci -q get firewall."$v".input)"
+	json_close_object
+	s="$(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)\.mode='ap'$/\1/p" | head -n 1)"
+	json_add_string wifi_security "$([ "$(uci -q get wireless."$s".encryption)" = sae ] && echo wpa3 || echo mixed)"
+	json_dump
+}
+
+networks() {
+	local bars flag radio ssid
+
+	json_init
+	json_add_array networks
+	while IFS='|' read -r bars flag radio ssid; do
+		[ -n "$ssid" ] || continue
+		json_add_object
+		json_add_int bars "$bars"
+		json_add_string flag "$flag"
+		json_add_string radio "$radio"
+		json_add_string ssid "$ssid"
+		json_close_object
+	done < "$SCAN" 2>/dev/null
+	json_close_array
+	json_dump
+}
+
+# Sites the owner always allows. Kept in our own file and mirrored into the
+# adblock (names) and banIP (addresses the name resolves to) allowlists.
+ALLOW=/etc/travel-allow.list
+# Both services ignore a restart while they are still busy with the previous
+# one, so changes made in quick succession would be lost. Mark the list dirty
+# and let one worker restart them until no change is left.
+allow_busy() {
+	[ "$(jsonfilter -i /var/run/banIP/banIP.runtime.json -e '@.status' 2>/dev/null)" = processing ] ||
+	[ "$(jsonfilter -i /var/run/adblock/adblock.runtime.json -e '@.adblock_status' 2>/dev/null)" = processing ]
+}
+allow_apply() {
+	touch /tmp/travel-allow.dirty
+	(
+		mkdir /tmp/travel-allow.lock 2>/dev/null || exit 0
+		trap 'rmdir /tmp/travel-allow.lock' EXIT
+		while [ -e /tmp/travel-allow.dirty ]; do
+			n=0; while allow_busy && [ $n -lt 120 ]; do sleep 2; n=$((n + 1)); done
+			rm -f /tmp/travel-allow.dirty
+			[ -x /etc/init.d/adblock ] && /etc/init.d/adblock restart
+			[ -x /etc/init.d/banip ] && /etc/init.d/banip restart
+			# right after a restart the status reads "stopped" for a moment
+			sleep 5
+			n=0; while allow_busy && [ $n -lt 120 ]; do sleep 2; n=$((n + 1)); done
+		done
+	) >/dev/null 2>&1 &
+}
+allow_list() {
+	local d
+	json_init
+	json_add_array sites
+	while read -r d; do [ -n "$d" ] && json_add_string "" "$d"; done < "$ALLOW" 2>/dev/null
+	json_close_array
+	json_add_boolean applying "$([ -d /tmp/travel-allow.lock ] && echo 1 || echo 0)"
+	json_dump
+}
+
+ok() { echo '{"ok":true}'; }
+fail() { json_init; json_add_boolean ok 0; json_add_string error "$1"; json_dump; }
+
+case "$1" in
+list)
+	echo '{"status":{},"scan":{},"qr":{},"join":{"ssid":"s","radio":"s","key":"s","mac":"s"},"forget":{"ssid":"s"},"tunnel":{"on":true},"wifi_set":{"ssid":"s","key":"s","off":"s","security":"s"},"protect_set":{"banip":true,"adblock":true},"lists_update":{},"allow_list":{},"allow_add":{"site":"s"},"allow_del":{"site":"s"},"screen_set":{"brightness":1,"pin":"s","timeout":1},"reboot":{}}'
+	;;
+call)
+	input="$(cat)"
+	case "$2" in
+	status)
+		status
+		;;
+	scan)
+		"$UPLINK" scan
+		networks
+		;;
+	qr)
+		# the join code as rows of 0/1; the passphrase itself never leaves the router
+		ssid="$(/usr/libexec/slate-panel-status wifi 2>/dev/null | sed -n 's/^ssid=//p')"
+		json_init
+		json_add_string ssid "$ssid"
+		json_add_array rows
+		for row in $(/usr/bin/slate-panel -q 2>/dev/null); do json_add_string "" "$row"; done
+		json_close_array
+		json_dump
+		;;
+	join)
+		json_load "$input" 2>/dev/null || { fail "bad request"; exit 0; }
+		json_get_var ssid ssid
+		json_get_var radio radio
+		json_get_var key key
+		json_get_var mac mac
+		case "$mac" in
+		''|[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]) ;;
+		*) fail "Hardware address looks like aa:bb:cc:dd:ee:ff"; exit 0 ;;
+		esac
+		[ -n "$ssid" ] || { fail "no network name"; exit 0; }
+		if [ -z "$radio" ]; then
+			# a saved network joined from the saved list: use the radio it was saved on
+			for s in $(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-iface$/\1/p"); do
+				[ "$(uci -q get wireless."$s".mode)" = sta ] || continue
+				[ "$(uci -q get wireless."$s".ssid)" = "$ssid" ] && radio="$(uci -q get wireless."$s".device)"
+			done
+		fi
+		case "$radio" in radio[0-9]) ;; *) fail "Scan first, then join it from the list"; exit 0 ;; esac
+		if [ -n "$key" ] && { [ "${#key}" -lt 8 ] || [ "${#key}" -gt 63 ]; }; then
+			fail "Password must be 8 to 63 characters"
+			exit 0
+		fi
+		kf="$(umask 077; mktemp /tmp/travel-key.XXXXXX)"
+		printf '%s\n' "$key" > "$kf"
+		( "$UPLINK" add "$radio" "$kf" "$ssid" "$mac" >/dev/null 2>&1 & )
+		ok
+		;;
+	forget)
+		json_load "$input" 2>/dev/null || { fail "bad request"; exit 0; }
+		json_get_var ssid ssid
+		"$UPLINK" forget "$ssid" >/dev/null 2>&1 && ok || fail "not a saved network"
+		;;
+	tunnel)
+		json_load "$input" 2>/dev/null || { fail "bad request"; exit 0; }
+		json_get_var on on
+		if [ "$on" = 1 ]; then mode=on; else mode=off; fi
+		( /usr/bin/home-tunnel "$mode" >/dev/null 2>&1 & )
+		ok
+		;;
+	wifi_set)
+		# ssid/key apply to every access point; "off" lists radios to switch off
+		json_load "$input" 2>/dev/null || { fail "bad request"; exit 0; }
+		json_get_var ssid ssid
+		json_get_var key key
+		json_get_var off off
+		json_get_var security security
+		[ -z "$ssid" ] || [ "${#ssid}" -le 32 ] || { fail "Name is too long"; exit 0; }
+		if [ -n "$key" ] && { [ "${#key}" -lt 12 ] || [ "${#key}" -gt 63 ]; }; then
+			fail "Password must be 12 to 63 characters"
+			exit 0
+		fi
+		case "$security" in ''|wpa3|mixed) ;; *) fail "bad security"; exit 0 ;; esac
+		for s in $(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-iface$/\1/p"); do
+			[ "$(uci -q get wireless."$s".mode)" = ap ] || continue
+			r="$(uci -q get wireless."$s".device)"
+			[ -n "$ssid" ] && uci set wireless."$s".ssid="$ssid"
+			[ -n "$key" ] && uci set wireless."$s".key="$key"
+			# WPA3 only: no WPA2 handshake to capture and crack offline, but
+			# older devices cannot join. Mixed keeps WPA2 for those.
+			case "$security" in
+			wpa3) uci set wireless."$s".encryption='sae'; uci set wireless."$s".ieee80211w='2' ;;
+			mixed) uci set wireless."$s".encryption='sae-mixed'; uci set wireless."$s".ieee80211w='1' ;;
+			esac
+			case " $off " in
+			*" $r "*) uci set wireless."$s".disabled=1 ;;
+			*) uci set wireless."$s".disabled=0 ;;
+			esac
+		done
+		uci commit wireless
+		( sleep 1; wifi reload ) >/dev/null 2>&1 &
+		ok
+		;;
+	screen_set)
+		json_load "$input" 2>/dev/null || { fail "bad request"; exit 0; }
+		json_get_var brightness brightness
+		json_get_var pin pin
+		json_get_var timeout timeout
+		case "$timeout" in
+		'') ;;
+		0|15|30|60|120|300|600) uci set slate-panel.main.timeout="$timeout"; uci commit slate-panel ;;
+		*) fail "Unknown screen timeout"; exit 0 ;;
+		esac
+		case "$brightness" in
+		'') ;;
+		[0-9]|1[01]) uci set slate-panel.main.brightness="$brightness"; uci commit slate-panel ;;
+		*) fail "Brightness is 0 to 11"; exit 0 ;;
+		esac
+		if [ -n "$pin" ]; then
+			case "$pin" in *[!0-9]*) fail "PIN is digits only"; exit 0 ;; esac
+			[ "${#pin}" -ge 4 ] && [ "${#pin}" -le 8 ] || { fail "PIN is 4 to 8 digits"; exit 0; }
+			( umask 077; printf '%s\n' "$pin" > /etc/slate-panel.pin )
+		fi
+		( /etc/init.d/slate-panel restart ) >/dev/null 2>&1 &
+		ok
+		;;
+	protect_set)
+		json_load "$input" 2>/dev/null || { fail "bad request"; exit 0; }
+		json_get_var b banip
+		json_get_var a adblock
+		if [ -n "$b" ] && [ -x /etc/init.d/banip ]; then
+			uci set banip.global.ban_enabled="$([ "$b" = 1 ] && echo 1 || echo 0)"
+			uci commit banip
+			( /etc/init.d/banip restart ) >/dev/null 2>&1 &
+		fi
+		if [ -n "$a" ] && [ -x /etc/init.d/adblock ]; then
+			uci set adblock.global.adb_enabled="$([ "$a" = 1 ] && echo 1 || echo 0)"
+			uci commit adblock
+			( /etc/init.d/adblock restart ) >/dev/null 2>&1 &
+		fi
+		ok
+		;;
+	allow_list)
+		allow_list
+		;;
+	allow_add|allow_del)
+		json_load "$input" 2>/dev/null || { fail "bad request"; exit 0; }
+		json_get_var site site
+		site="$(printf '%s' "$site" | tr 'A-Z' 'a-z')"
+		# a plain host name: letters, digits, dashes and dots, with at least one dot
+		case "$site" in
+		''|*[!a-z0-9.-]*|.*|*.|-*|*..*|*.-*|*-.*) fail "That doesn't look like a site name, e.g. example.com"; exit 0 ;;
+		*.*) ;;
+		*) fail "That doesn't look like a site name, e.g. example.com"; exit 0 ;;
+		esac
+		[ "${#site}" -le 253 ] || { fail "Name is too long"; exit 0; }
+		touch "$ALLOW"
+		# tell the page whether the ad blocker was answering "no such name" for it
+		was=0
+		[ "$2" = allow_add ] && [ ! -d /tmp/travel-allow.lock ] && nslookup "$site" 127.0.0.1 2>&1 | grep -q NXDOMAIN && was=1
+		for f in "$ALLOW" /etc/adblock/adblock.allowlist /etc/banip/banip.allowlist; do
+			[ -f "$f" ] || continue
+			if [ "$2" = allow_add ]; then
+				grep -qxF "$site" "$f" || echo "$site" >> "$f"
+			else
+				# banIP also keeps the addresses it resolved the name to, as
+				# "<ip>   # '<name>' added on <date>" lines: drop those too
+				grep -vxF "$site" "$f" | grep -vF "# '$site' added on" > "$f.tmp"
+				cat "$f.tmp" > "$f"; rm -f "$f.tmp"
+			fi
+		done
+		allow_apply
+		json_init; json_add_boolean ok 1; json_add_boolean was_blocked "$was"; json_dump
+		;;
+	lists_update)
+		( /usr/libexec/travel-lists now ) >/dev/null 2>&1 &
+		ok
+		;;
+	reboot)
+		( sleep 2; reboot ) >/dev/null 2>&1 &
+		ok
+		;;
+	esac
+	;;
+esac

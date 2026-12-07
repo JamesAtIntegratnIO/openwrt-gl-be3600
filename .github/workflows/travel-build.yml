@@ -49,6 +49,9 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
 
+      - name: Kernel patches apply
+        run: scripts/travel/check-kernel-patches.sh
+
       - name: Install build dependencies
         run: |
           sudo apt-get update -qq
@@ -81,6 +84,10 @@ jobs:
           missing=0
           for p in $(sed -n 's/^CONFIG_PACKAGE_\(.*\)=y$/\1/p' travel/travel.config); do
             grep -q "^CONFIG_PACKAGE_$p=y" .config || { echo "::error::package $p was dropped by defconfig"; missing=1; }
+          done
+          # hardening: these must not come back through the port's base config
+          for p in samba4-server wsdd2 avahi-dbus-daemon avahi-nodbus-daemon luci-app-commands; do
+            if grep -q "^CONFIG_PACKAGE_$p=y" .config; then echo "::error::package $p must not be in the travel image"; missing=1; fi
           done
           exit $missing
 
