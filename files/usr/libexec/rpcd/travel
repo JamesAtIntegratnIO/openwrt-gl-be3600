@@ -1,0 +1,209 @@
+#!/bin/sh
+# rpcd plugin behind the travel web page (/www/travel). ubus object "travel".
+# Access is granted by /usr/share/rpcd/acl.d/travel.json to logged-in sessions.
+
+. /usr/share/libubox/jshn.sh
+
+UPLINK=/usr/libexec/slate-panel-uplink
+SCAN=/tmp/slate-panel.scan
+
+status() {
+	local k v state up load t s r ifn band assoc mac ip name
+
+	json_init
+	while IFS='=' read -r k v; do
+		case "$k" in
+		tunnel|uplink) json_add_string "$k" "$v" ;;
+		bars|clients) json_add_int "$k" "$v" ;;
+		esac
+	done <<-EOT
+		$(/usr/libexec/slate-panel-status 2>/dev/null)
+	EOT
+	state="$(timeout 3 tailscale status --json 2>/dev/null | jsonfilter -e '@.BackendState')"
+	json_add_string tailscale "${state:-stopped}"
+	json_add_string clash "$(cat /tmp/home-tunnel.collision 2>/dev/null)"
+	json_add_string hostname "$(uci -q get system.@system[0].hostname)"
+	json_add_string version "$(. /etc/openwrt_release 2>/dev/null; echo "$DISTRIB_DESCRIPTION")"
+	read -r up _ < /proc/uptime
+	json_add_int uptime "${up%%.*}"
+	json_add_string travelmate "$(ubus call travelmate status 2>/dev/null | jsonfilter -e '@.data.travelmate_status' 2>/dev/null)"
+	read -r load _ < /proc/loadavg
+	json_add_string load "$load"
+	json_add_int mem_total "$(awk '/^MemTotal/ {print $2}' /proc/meminfo)"
+	json_add_int mem_free "$(awk '/^MemAvailable/ {print $2}' /proc/meminfo)"
+	t="$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)"
+	json_add_int temp "$(( ${t:-0} / 1000 ))"
+	json_add_int brightness "$(uci -q get slate-panel.main.brightness || echo 5)"
+	json_add_boolean pin_set "$([ -s /etc/slate-panel.pin ] && echo 1 || echo 0)"
+
+	# uplinks: wired WAN, Wi-Fi repeater, anything else carrying the default route
+	json_add_object wan
+	json_add_string ip "$(ubus call network.interface.wan status 2>/dev/null | jsonfilter -e '@["ipv4-address"][0].address')"
+	json_add_boolean up "$(ubus call network.interface.wan status 2>/dev/null | jsonfilter -e '@.up' | grep -q true && echo 1 || echo 0)"
+	json_close_object
+	json_add_object repeater
+	json_add_string ip "$(ubus call network.interface.trm_wwan status 2>/dev/null | jsonfilter -e '@["ipv4-address"][0].address')"
+	json_close_object
+
+	# our own Wi-Fi, one entry per radio
+	assoc=""
+	json_add_array radios
+	for s in $(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-iface$/\1/p"); do
+		[ "$(uci -q get wireless."$s".mode)" = ap ] || continue
+		r="$(uci -q get wireless."$s".device)"
+		ifn="$(ubus call network.wireless status 2>/dev/null | jsonfilter -e "@.$r.interfaces[@.config.mode='ap'].ifname" | head -n 1)"
+		band="$(uci -q get wireless."$r".band)"
+		json_add_object
+		json_add_string radio "$r"
+		json_add_string band "$band"
+		json_add_string ssid "$(uci -q get wireless."$s".ssid)"
+		json_add_boolean enabled "$([ "$(uci -q get wireless."$r".disabled)" = 1 ] || [ "$(uci -q get wireless."$s".disabled)" = 1 ] && echo 0 || echo 1)"
+		json_add_string channel "$([ -n "$ifn" ] && iwinfo "$ifn" info 2>/dev/null | sed -n 's/.*Channel: \([0-9]*\).*/\1/p')"
+		json_close_object
+		[ -n "$ifn" ] && assoc="$assoc$(iwinfo "$ifn" assoclist 2>/dev/null | awk -v b="$band" '/dBm/ {print tolower($1) "=" b}')
+"
+	done
+	json_close_array
+
+	json_add_array devices
+	while read -r _ mac ip name _; do
+		[ -n "$ip" ] || continue
+		band="$(echo "$assoc" | sed -n "s/^$mac=//p" | head -n 1)"
+		json_add_object
+		json_add_string name "$name"
+		json_add_string ip "$ip"
+		json_add_string mac "$mac"
+		json_add_string via "${band:-}"
+		json_close_object
+	done < /tmp/dhcp.leases 2>/dev/null
+	json_close_array
+	json_add_array saved
+	for s in $(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-iface$/\1/p"); do
+		[ "$(uci -q get wireless."$s".mode)" = sta ] && json_add_string "" "$(uci -q get wireless."$s".ssid)"
+	done
+	json_close_array
+	json_dump
+}
+
+networks() {
+	local bars flag radio ssid
+
+	json_init
+	json_add_array networks
+	while IFS='|' read -r bars flag radio ssid; do
+		[ -n "$ssid" ] || continue
+		json_add_object
+		json_add_int bars "$bars"
+		json_add_string flag "$flag"
+		json_add_string radio "$radio"
+		json_add_string ssid "$ssid"
+		json_close_object
+	done < "$SCAN" 2>/dev/null
+	json_close_array
+	json_dump
+}
+
+ok() { echo '{"ok":true}'; }
+fail() { json_init; json_add_boolean ok 0; json_add_string error "$1"; json_dump; }
+
+case "$1" in
+list)
+	echo '{"status":{},"scan":{},"qr":{},"join":{"ssid":"s","radio":"s","key":"s"},"forget":{"ssid":"s"},"tunnel":{"on":true},"wifi_set":{"ssid":"s","key":"s","off":"s"},"screen_set":{"brightness":1,"pin":"s"},"reboot":{}}'
+	;;
+call)
+	input="$(cat)"
+	case "$2" in
+	status)
+		status
+		;;
+	scan)
+		"$UPLINK" scan
+		networks
+		;;
+	qr)
+		# the join code as rows of 0/1; the passphrase itself never leaves the router
+		ssid="$(/usr/libexec/slate-panel-status wifi 2>/dev/null | sed -n 's/^ssid=//p')"
+		json_init
+		json_add_string ssid "$ssid"
+		json_add_array rows
+		for row in $(/usr/bin/slate-panel -q 2>/dev/null); do json_add_string "" "$row"; done
+		json_close_array
+		json_dump
+		;;
+	join)
+		json_load "$input" 2>/dev/null || { fail "bad request"; exit 0; }
+		json_get_var ssid ssid
+		json_get_var radio radio
+		json_get_var key key
+		case "$radio" in radio[0-9]) ;; *) fail "bad radio"; exit 0 ;; esac
+		[ -n "$ssid" ] || { fail "no network name"; exit 0; }
+		if [ -n "$key" ] && { [ "${#key}" -lt 8 ] || [ "${#key}" -gt 63 ]; }; then
+			fail "Password must be 8 to 63 characters"
+			exit 0
+		fi
+		kf="$(umask 077; mktemp /tmp/travel-key.XXXXXX)"
+		printf '%s\n' "$key" > "$kf"
+		( "$UPLINK" add "$radio" "$kf" "$ssid" >/dev/null 2>&1 & )
+		ok
+		;;
+	forget)
+		json_load "$input" 2>/dev/null || { fail "bad request"; exit 0; }
+		json_get_var ssid ssid
+		"$UPLINK" forget "$ssid" >/dev/null 2>&1 && ok || fail "not a saved network"
+		;;
+	tunnel)
+		json_load "$input" 2>/dev/null || { fail "bad request"; exit 0; }
+		json_get_var on on
+		if [ "$on" = 1 ]; then mode=on; else mode=off; fi
+		( /usr/bin/home-tunnel "$mode" >/dev/null 2>&1 & )
+		ok
+		;;
+	wifi_set)
+		# ssid/key apply to every access point; "off" lists radios to switch off
+		json_load "$input" 2>/dev/null || { fail "bad request"; exit 0; }
+		json_get_var ssid ssid
+		json_get_var key key
+		json_get_var off off
+		[ -z "$ssid" ] || [ "${#ssid}" -le 32 ] || { fail "Name is too long"; exit 0; }
+		if [ -n "$key" ] && { [ "${#key}" -lt 8 ] || [ "${#key}" -gt 63 ]; }; then
+			fail "Password must be 8 to 63 characters"
+			exit 0
+		fi
+		for s in $(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-iface$/\1/p"); do
+			[ "$(uci -q get wireless."$s".mode)" = ap ] || continue
+			r="$(uci -q get wireless."$s".device)"
+			[ -n "$ssid" ] && uci set wireless."$s".ssid="$ssid"
+			[ -n "$key" ] && uci set wireless."$s".key="$key"
+			case " $off " in
+			*" $r "*) uci set wireless."$s".disabled=1 ;;
+			*) uci set wireless."$s".disabled=0 ;;
+			esac
+		done
+		uci commit wireless
+		( sleep 1; wifi reload ) >/dev/null 2>&1 &
+		ok
+		;;
+	screen_set)
+		json_load "$input" 2>/dev/null || { fail "bad request"; exit 0; }
+		json_get_var brightness brightness
+		json_get_var pin pin
+		case "$brightness" in
+		'') ;;
+		[0-9]|1[01]) uci set slate-panel.main.brightness="$brightness"; uci commit slate-panel ;;
+		*) fail "Brightness is 0 to 11"; exit 0 ;;
+		esac
+		if [ -n "$pin" ]; then
+			case "$pin" in *[!0-9]*) fail "PIN is digits only"; exit 0 ;; esac
+			[ "${#pin}" -ge 4 ] && [ "${#pin}" -le 8 ] || { fail "PIN is 4 to 8 digits"; exit 0; }
+			( umask 077; printf '%s\n' "$pin" > /etc/slate-panel.pin )
+		fi
+		( /etc/init.d/slate-panel restart ) >/dev/null 2>&1 &
+		ok
+		;;
+	reboot)
+		( sleep 2; reboot ) >/dev/null 2>&1 &
+		ok
+		;;
+	esac
+	;;
+esac
