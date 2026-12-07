@@ -97,7 +97,8 @@ for svc in samba4 wsdd2 avahi-daemon; do
 done
 
 # --- banIP: known-bad addresses, in and out ------------------------------------
-# Feed names follow banIP 1.8 (spamhaus = the old "drop"). Lists are kept on
+# Feed names follow banIP 1.8/1.9 (spamhaus = the old "drop"; urlhaus is left
+# out because abuse.ch wants a personal key, which must not be in an image). Lists are kept on
 # flash so they are in force right after boot, before any hotel sign-in;
 # /usr/libexec/travel-lists refreshes them once a day when there is internet.
 if [ -f /etc/config/banip ]; then
@@ -128,7 +129,6 @@ add_list banip.global.ban_feed='spamhaus'
 add_list banip.global.ban_feed='threat'
 add_list banip.global.ban_feed='tor'
 add_list banip.global.ban_feed='uceprotect1'
-add_list banip.global.ban_feed='urlhaus'
 EOF
 	mkdir -p /etc/banip/backup
 	for d in enro.com www.reddit.com yelp.com detectportal.firefox.com \
@@ -156,8 +156,8 @@ add_list adblock.global.adb_feed='adguard_tracking'
 add_list adblock.global.adb_feed='certpl'
 add_list adblock.global.adb_feed='phishing_army'
 delete adblock.global.adb_hag_feed
-add_list adblock.global.adb_hag_feed='multi-pro'
-add_list adblock.global.adb_hag_feed='threat-intelligence.medium'
+add_list adblock.global.adb_hag_feed='wildcard/pro-onlydomains.txt'
+add_list adblock.global.adb_hag_feed='wildcard/tif.medium-onlydomains.txt'
 EOF
 	mkdir -p /etc/adblock/backup
 	for d in detectportal.firefox.com connectivitycheck.gstatic.com captive.apple.com \
