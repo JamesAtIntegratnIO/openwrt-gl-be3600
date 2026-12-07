@@ -1,0 +1,27 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] wifi: cfg80211: use the ns_common namespace callback from 6.18.65
+
+Linux 6.18.65 changed struct class .namespace to return a struct ns_common
+pointer, as 7.2 did. The backports tree only switches at 7.2, so cfg80211 no
+longer compiled. Same intent as upstream OpenWrt build/150-sysfs-backport.patch.
+---
+--- a/net/wireless/sysfs.c
++++ b/net/wireless/sysfs.c
+@@ -177,7 +177,7 @@
+ #define WIPHY_PM_OPS NULL
+ #endif
+ 
+-#if LINUX_VERSION_IS_LESS(7,2,0)
++#if LINUX_VERSION_IS_LESS(6,18,65)
+ static const void *wiphy_namespace(const struct device *d)
+ #else
+ static const struct ns_common *wiphy_namespace(const struct device *d)
+@@ -185,7 +185,7 @@
+ {
+ 	struct wiphy *wiphy = container_of(d, struct wiphy, dev);
+ 
+-#if LINUX_VERSION_IS_LESS(7,2,0)
++#if LINUX_VERSION_IS_LESS(6,18,65)
+ 	return wiphy_net(wiphy);
+ #else
+ 	return to_ns_common(wiphy_net(wiphy));

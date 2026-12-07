@@ -29,6 +29,22 @@ sysupgrade image, check both radios, the uplink and the tunnel, then merge.
 U-Boot web recovery (hold reset at power-on, PC at 192.168.1.2, browse to
 192.168.1.1) always gets you back.
 
+## Kernel patches reconciled by hand (first sync, 6.18.39 to 6.18.66)
+
+Where official OpenWrt and the port both carried a change, one copy had to go.
+
+| Dropped | Kept | Why |
+|---|---|---|
+| upstream `0362`, `0368`, `0370` (PPE/EDMA fixes) | port `0420`/`0421`, `0379`, `0372` | same fixes; port's set is the tested one |
+| upstream generic `830-01..05` (TME-L header, secure WCSS PIL) | port `2007`, `2010` | this is what boots the Wi-Fi firmware; port's is tested |
+| port `2014`, `2028` | Linux 6.18.66 itself | merged in the stable kernel |
+| port `2996` (touch controller) | upstream generic `880-01..05` | same change, now maintained upstream |
+| port `2013` (IPQ9574 Q6 nodes) | upstream | another SoC, not this board |
+
+`scripts/travel/sync-upstream.sh` re-drops the upstream ones on every run
+(`DROP_UPSTREAM`). `scripts/travel/check-kernel-patches.sh` is the first CI
+step and names any patch that stops applying.
+
 ## First boot
 
 LAN is 192.168.111.1. No secrets are in the image.
