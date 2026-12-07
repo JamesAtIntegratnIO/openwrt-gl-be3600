@@ -406,6 +406,7 @@ function render() {
 	sl.replaceChildren();
 	(st.saved || []).forEach((ssid) => sl.append(el("div", { class: "row" },
 		el("div", { class: "grow name" }, ssid),
+		el("button", { onclick: () => askJoin({ ssid, radio: "", flag: "saved" }) }, "Join"),
 		el("button", { class: "ghost", onclick: () => forget(ssid) }, "Forget"))));
 	$("saved").classList.toggle("hidden", !(st.saved || []).length);
 	pill($("tet-pill"), st.uplink === "Phone tether" ? "In use" : "Not connected", st.uplink === "Phone tether" ? "green" : "");
