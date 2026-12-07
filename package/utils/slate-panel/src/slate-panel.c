@@ -6,7 +6,8 @@
  * Screens:
  *   STATUS  tunnel state, uplink, client count. Shown while locked.
  *   PIN     2x5 digit pad. Needed before anything below is reachable.
- *   MENU    [Tunnel on/off] [Wi-Fi QR] [Lock]
+ *   MENU    [Tunnel on/off] [Uplink] [Wi-Fi QR] [Lock]
+ *   UPLINK  nearby networks; tap a saved or open one to join it
  *   QR      join code for the private SSID
  *   BUSY    while /usr/bin/home-tunnel runs
  *
@@ -21,6 +22,7 @@
  *   slate-panel [-f /dev/fb0] [-r 0|90|180|270] [-b brightness]
  *               [-i /dev/input/eventN]
  *               [-t prefix]   render every screen to prefix-NAME.ppm and exit
+ *               [-q]          print the Wi-Fi join QR code as rows of 0/1 and exit
  */
 #define _GNU_SOURCE
 #include <dirent.h>
@@ -42,7 +44,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "font_data.h"
+#include "panel_font.h"
 #include "qr.h"
 
 #define W 284
@@ -52,6 +54,8 @@
 #define STATUS_FILE	"/tmp/slate-panel.status"
 #define PIN_FILE	"/etc/slate-panel.pin"
 #define TUNNEL_CMD	"/usr/bin/home-tunnel"
+#define UPLINK_HELPER	"/usr/libexec/slate-panel-uplink"
+#define SCAN_FILE	"/tmp/slate-panel.scan"
 
 #define STATUS_EVERY_MS	5000
 #define AUTOLOCK_MS	30000
@@ -62,9 +66,10 @@
 
 struct rgb { uint8_t r, g, b; };
 static const struct rgb C_BLACK = { 0, 0, 0 }, C_WHITE = { 255, 255, 255 },
-	C_GREY = { 150, 150, 150 }, C_DARK = { 38, 38, 44 },
-	C_GREEN = { 80, 200, 120 }, C_ORANGE = { 217, 119, 87 },
-	C_RED = { 230, 70, 70 };
+	C_TEXT = { 240, 242, 245 }, C_DIM = { 132, 140, 154 },
+	C_CARD = { 30, 33, 40 }, C_CARD_HI = { 58, 63, 75 }, C_INK = { 10, 12, 16 },
+	C_GREEN = { 64, 196, 112 }, C_AMBER = { 242, 166, 60 },
+	C_RED = { 236, 82, 82 }, C_BLUE = { 96, 165, 255 };
 
 static uint8_t canvas[H][W][3];
 static volatile sig_atomic_t stop;
@@ -81,97 +86,155 @@ static int64_t now_ms(void)
 
 /* --- drawing ---------------------------------------------------------- */
 
+static void put(int x, int y, const struct rgb *c, int a)
+{
+	uint8_t *px;
+
+	if (a <= 0 || x < 0 || x >= W || y < 0 || y >= H)
+		return;
+	px = canvas[y][x];
+	px[0] += (c->r - px[0]) * a / 255;
+	px[1] += (c->g - px[1]) * a / 255;
+	px[2] += (c->b - px[2]) * a / 255;
+}
+
 static void fill(int x0, int y0, int w, int h, const struct rgb *c)
 {
 	for (int y = y0; y < y0 + h; y++)
 		for (int x = x0; x < x0 + w; x++)
-			if (x >= 0 && x < W && y >= 0 && y < H) {
-				canvas[y][x][0] = c->r;
-				canvas[y][x][1] = c->g;
-				canvas[y][x][2] = c->b;
-			}
+			put(x, y, c, 255);
 }
 
-static const struct sg_glyph *find_glyph(uint32_t cp)
+/* filled rectangle with radius-r corners, 4x4 supersampled edges */
+static void rrect(int x0, int y0, int w, int h, int r, const struct rgb *c)
 {
-	for (int i = 0; i < sg_main.nglyphs; i++)
-		if (sg_main.glyphs[i].cp == cp)
-			return &sg_main.glyphs[i];
-	return cp == '?' ? NULL : find_glyph('?');
+	if (r * 2 > w)
+		r = w / 2;
+	if (r * 2 > h)
+		r = h / 2;
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++) {
+			int cx = x < r ? r : x >= w - r ? w - r : -1;
+			int cy = y < r ? r : y >= h - r ? h - r : -1;
+			int n = 0;
+
+			if (cx < 0 || cy < 0) {
+				put(x0 + x, y0 + y, c, 255);
+				continue;
+			}
+			/* subsample centres in 1/8 px against the corner circle */
+			for (int sy = 1; sy < 8; sy += 2)
+				for (int sx = 1; sx < 8; sx += 2) {
+					int dx = x * 8 + sx - cx * 8, dy = y * 8 + sy - cy * 8;
+
+					n += dx * dx + dy * dy <= r * r * 64;
+				}
+			put(x0 + x, y0 + y, c, n * 255 / 16);
+		}
 }
 
 /* ASCII only; col NULL measures. Returns the pen x after the text */
-static int text(int pen_x, int base_y, const char *s, const struct rgb *col)
+static int text(const struct pf_face *f, int pen_x, int base_y, const char *s,
+		const struct rgb *col)
 {
 	int x16 = pen_x * 16;
 
 	for (; *s; s++) {
-		const struct sg_glyph *g = find_glyph((unsigned char)*s < 0x80 ? *s : '?');
-		const uint8_t *bm;
+		unsigned char ch = *s >= 32 && *s < 127 ? *s : '?';
+		const struct pf_glyph *g = &f->glyphs[ch - 32];
+		const uint8_t *bm = f->pixels + g->off;
 
-		if (!g)
-			continue;
-		bm = sg_main.pixels + g->off;
 		for (int j = 0; col && j < g->h; j++)
-			for (int i = 0; i < g->w; i++) {
-				int x = (x16 >> 4) + g->bx + i, y = base_y + g->by + j;
-				int a = bm[j * g->w + i];
-				uint8_t *px;
-
-				if (!a || x < 0 || x >= W || y < 0 || y >= H)
-					continue;
-				px = canvas[y][x];
-				px[0] += (col->r - px[0]) * a / 255;
-				px[1] += (col->g - px[1]) * a / 255;
-				px[2] += (col->b - px[2]) * a / 255;
-			}
+			for (int i = 0; i < g->w; i++)
+				put((x16 >> 4) + g->bx + i, base_y + g->by + j, col,
+				    bm[j * g->w + i]);
 		x16 += g->adv16;
 	}
 	return (x16 + 15) >> 4;
 }
 
-static void text_centered(int x0, int w, int base_y, const char *s, const struct rgb *col)
+static void text_centered(const struct pf_face *f, int x0, int w, int base_y,
+			  const char *s, const struct rgb *col)
 {
-	text(x0 + (w - text(0, 0, s, NULL)) / 2, base_y, s, col);
+	text(f, x0 + (w - text(f, 0, 0, s, NULL)) / 2, base_y, s, col);
+}
+
+static void text_right(const struct pf_face *f, int x1, int base_y, const char *s,
+		       const struct rgb *col)
+{
+	text(f, x1 - text(f, 0, 0, s, NULL), base_y, s, col);
 }
 
 /* draw s, cut with ".." if wider than max_w */
-static void text_fit(int x, int base_y, const char *s, int max_w, const struct rgb *col)
+static void text_fit(const struct pf_face *f, int x, int base_y, const char *s,
+		     int max_w, const struct rgb *col)
 {
 	char buf[80];
 	int n;
 
 	snprintf(buf, sizeof(buf), "%s", s);
 	n = strlen(buf);
-	while (n > 2 && text(0, 0, buf, NULL) > max_w) {
+	while (n > 2 && text(f, 0, 0, buf, NULL) > max_w) {
 		n--;
 		buf[n] = 0;
 		buf[n - 1] = '.';
 		buf[n - 2] = '.';
 	}
-	text(x, base_y, buf, col);
+	text(f, x, base_y, buf, col);
 }
 
-static void button(int x, int y, int w, int h, const char *l1, const char *l2,
-		   const struct rgb *bg, const struct rgb *fg)
+/* four signal bars, 22x14, level 0-4 lit */
+static void bars(int x, int y, int level, const struct rgb *on)
 {
-	fill(x + 1, y + 1, w - 2, h - 2, bg);
-	if (l2) {
-		text_centered(x, w, y + h / 2 - 5, l1, fg);
-		text_centered(x, w, y + h / 2 + 16, l2, fg);
-	} else {
-		text_centered(x, w, y + h / 2 + 6, l1, fg);
+	for (int i = 0; i < 4; i++) {
+		int h = 5 + i * 3;
+
+		rrect(x + i * 6, y + 14 - h, 4, h, 1, i < level ? on : &C_CARD_HI);
+	}
+}
+
+/* padlock, 11x14 */
+static void padlock(int x, int y, const struct rgb *c, const struct rgb *bg)
+{
+	rrect(x + 1, y, 9, 10, 4, c);
+	rrect(x + 3, y + 2, 5, 8, 2, bg);
+	rrect(x, y + 6, 11, 8, 2, c);
+}
+
+/* a key or tile: rounded card with up to two centred lines */
+static void tile(int x, int y, int w, int h, const struct rgb *bg,
+		 const struct pf_face *f1, const char *l1, const struct rgb *c1,
+		 const struct pf_face *f2, const char *l2, const struct rgb *c2)
+{
+	rrect(x, y, w, h, 7, bg);
+	if (l1 && l2) {
+		int gap = 5, th = f1->ascent + gap + f2->ascent;
+		int top = y + (h - th) / 2;
+
+		text_centered(f1, x, w, top + f1->ascent - 1, l1, c1);
+		text_centered(f2, x, w, top + th - 1, l2, c2);
+	} else if (l1) {
+		text_centered(f1, x, w, y + (h + f1->ascent) / 2 - 2, l1, c1);
 	}
 }
 
 /* --- state ------------------------------------------------------------ */
 
-enum screen { S_STATUS, S_PIN, S_MENU, S_QR, S_BUSY };
+enum screen { S_STATUS, S_PIN, S_MENU, S_UPLINK, S_QR, S_BUSY };
 
 struct status {
 	char tunnel[16];	/* home | off | down | paused */
 	char uplink[64];
 	char clients[8];
+	int bars;		/* Wi-Fi uplink signal 0-4, -1 if not Wi-Fi */
+};
+
+#define MAX_NETS 8
+struct net {
+	int line;		/* 1-based line in SCAN_FILE */
+	int bars;
+	char flag[8];		/* inuse | saved | open | locked */
+	char ssid[40];
 };
 
 struct app {
@@ -184,16 +247,47 @@ struct app {
 	int64_t locked_until;
 	int64_t last_touch;
 	int64_t next_status;
-	pid_t status_pid, busy_pid;
-	char busy_msg[32];
+	pid_t status_pid, busy_pid, scan_pid;
+	char busy_msg[40];
+	struct net nets[MAX_NETS];
+	int nnet, page;
 	struct qr qr;
 	char qr_ssid[40];
 	bool qr_ok;
 	bool dimmed;
 	int brightness;
-	const char *msg;	/* one-line notice on the status screen */
+	const char *msg;	/* one-line notice */
 	int64_t msg_until;
 };
+
+/* SCAN_FILE lines: bars|flag|radio|ssid (the SSID may itself contain '|') */
+static void read_scan(struct app *a)
+{
+	FILE *f = fopen(SCAN_FILE, "r");
+	char line[160];
+	int ln = 0;
+
+	a->nnet = 0;
+	if (!f)
+		return;
+	while (a->nnet < MAX_NETS && fgets(line, sizeof(line), f)) {
+		struct net *n = &a->nets[a->nnet];
+		char *p1, *p2, *p3;
+
+		ln++;
+		line[strcspn(line, "\r\n")] = 0;
+		if (!(p1 = strchr(line, '|')) || !(p2 = strchr(p1 + 1, '|')) ||
+		    !(p3 = strchr(p2 + 1, '|')) || !p3[1])
+			continue;
+		*p2 = 0;
+		n->line = ln;
+		n->bars = atoi(line);
+		snprintf(n->flag, sizeof(n->flag), "%s", p1 + 1);
+		snprintf(n->ssid, sizeof(n->ssid), "%s", p3 + 1);
+		a->nnet++;
+	}
+	fclose(f);
+}
 
 static void load_pin(struct app *a)
 {
@@ -231,6 +325,8 @@ static void read_status(struct app *a)
 			snprintf(a->st.uplink, sizeof(a->st.uplink), "%s", v);
 		else if (!strcmp(line, "clients"))
 			snprintf(a->st.clients, sizeof(a->st.clients), "%s", v);
+		else if (!strcmp(line, "bars"))
+			a->st.bars = atoi(v);
 	}
 	fclose(f);
 }
@@ -300,43 +396,118 @@ static void load_qr(struct app *a)
 
 #define PAD_W 47
 #define PAD_H 38
+#define SIDE_X (5 * PAD_W)		/* right-hand column of PIN / uplink screens */
+#define ROW_H 37
+#define ROWS 2
+
+static bool tunnel_on(const struct app *a)
+{
+	return !strcmp(a->st.tunnel, "home") || !strcmp(a->st.tunnel, "down");
+}
+
+static void draw_status(struct app *a, int64_t now)
+{
+	const struct rgb *tc = &C_AMBER, *nc = &C_DIM;
+	const char *cap = "TUNNEL", *word = "OFF", *note = NULL;
+	char buf[96];
+	int x = 126, xr = W - 6;
+
+	if (!strcmp(a->st.tunnel, "home")) {
+		tc = &C_GREEN;
+		word = "HOME";
+	} else if (!strcmp(a->st.tunnel, "down")) {
+		tc = &C_RED;
+		word = "DOWN";
+		note = "No internet until it reconnects";
+	} else if (!strcmp(a->st.tunnel, "paused")) {
+		tc = &C_RED;
+		cap = "HOME ROUTES";
+		word = "PAUSED";
+		note = "Clashes with your home LAN";
+	} else if (!a->st.tunnel[0]) {
+		tc = &C_CARD_HI;
+		cap = "";
+		word = "...";
+	}
+	rrect(4, 4, 112, 68, 9, tc);
+	text_centered(&pf_small, 4, 112, 26, cap, &C_INK);
+	text_centered(&pf_big, 4, 112, 54, word, &C_INK);
+
+	text(&pf_small, x, 19, "UPLINK", &C_DIM);
+	if (a->st.bars >= 0)
+		bars(xr - 22, 6, a->st.bars, &C_TEXT);
+	text_fit(&pf_body, x, 43, a->st.uplink[0] ? a->st.uplink : "No internet", xr - x,
+		 a->st.uplink[0] ? &C_TEXT : &C_AMBER);
+
+	if (a->msg && now < a->msg_until) {
+		note = a->msg;
+		nc = &C_AMBER;
+	} else if (now < a->locked_until) {
+		snprintf(buf, sizeof(buf), "Locked for %d s", (int)((a->locked_until - now) / 1000) + 1);
+		note = buf;
+		nc = &C_RED;
+	} else if (note) {
+		nc = tc;
+	}
+	if (note) {
+		text_fit(&pf_small, x, 65, note, xr - x, nc);
+	} else {
+		snprintf(buf, sizeof(buf), "%s device%s", a->st.clients[0] ? a->st.clients : "0",
+			 !strcmp(a->st.clients, "1") ? "" : "s");
+		text(&pf_small, x, 65, buf, &C_DIM);
+		text_right(&pf_small, xr, 65, "unlock", &C_DIM);
+		padlock(xr - text(&pf_small, 0, 0, "unlock", NULL) - 16, 53, &C_DIM, &C_BLACK);
+	}
+}
+
+static void draw_uplink(struct app *a, int64_t now)
+{
+	int pages = (a->nnet + ROWS - 1) / ROWS;
+
+	if (a->msg && now < a->msg_until) {
+		text_centered(&pf_body, 0, SIDE_X, 43, a->msg, &C_AMBER);
+	} else if (a->scan_pid > 0) {
+		text_centered(&pf_body, 0, SIDE_X, 43, "Looking for networks...", &C_DIM);
+	} else if (!a->nnet) {
+		text_centered(&pf_body, 0, SIDE_X, 43, "No networks found", &C_DIM);
+	}
+	for (int i = 0; i < ROWS && !(a->msg && now < a->msg_until) && a->scan_pid <= 0; i++) {
+		const struct net *n = a->page * ROWS + i < a->nnet ? &a->nets[a->page * ROWS + i] : NULL;
+		const struct rgb *fc = &C_DIM;
+		const char *flag = "locked";
+		int y = 2 + i * ROW_H, fw;
+
+		if (!n)
+			break;
+		if (!strcmp(n->flag, "inuse")) {
+			fc = &C_GREEN;
+			flag = "in use";
+		} else if (!strcmp(n->flag, "saved")) {
+			fc = &C_GREEN;
+			flag = "saved";
+		} else if (!strcmp(n->flag, "open")) {
+			fc = &C_BLUE;
+			flag = "open";
+		}
+		rrect(2, y, SIDE_X - 4, ROW_H - 2, 7, &C_CARD);
+		bars(11, y + 10, n->bars, &C_TEXT);
+		fw = text(&pf_small, 0, 0, flag, NULL);
+		text(&pf_small, SIDE_X - 12 - fw, y + 22, flag, fc);
+		text_fit(&pf_body, 42, y + 23, n->ssid, SIDE_X - 12 - fw - 8 - 42, &C_TEXT);
+	}
+	tile(SIDE_X, 2, W - SIDE_X - 2, ROW_H - 2, &C_CARD, &pf_small,
+	     pages > 1 ? "More" : "Rescan", &C_TEXT, NULL, NULL, NULL);
+	tile(SIDE_X, 2 + ROW_H, W - SIDE_X - 2, ROW_H - 2, &C_CARD, &pf_small, "Back", &C_AMBER,
+	     NULL, NULL, NULL);
+}
 
 static void draw(struct app *a, int64_t now)
 {
-	char buf[96];
-
 	fill(0, 0, W, H, &C_BLACK);
 	switch (a->screen) {
-	case S_STATUS: {
-		const struct rgb *tc = &C_ORANGE;
-		const char *tl = "Tunnel off: direct internet";
-
-		if (!strcmp(a->st.tunnel, "home")) {
-			tc = &C_GREEN;
-			tl = "Tunnel: all traffic via home";
-		} else if (!strcmp(a->st.tunnel, "down")) {
-			tc = &C_RED;
-			tl = "Tunnel DOWN: no internet";
-		} else if (!strcmp(a->st.tunnel, "paused")) {
-			tc = &C_RED;
-			tl = "Home routes paused (clash)";
-		} else if (!a->st.tunnel[0]) {
-			tc = &C_GREY;
-			tl = "Starting...";
-		}
-		fill(0, 0, 6, H, tc);
-		text_fit(14, 20, tl, W - 18, tc);
-		snprintf(buf, sizeof(buf), "Uplink: %s", a->st.uplink[0] ? a->st.uplink : "none");
-		text_fit(14, 44, buf, W - 18, &C_WHITE);
-		if (a->msg && now < a->msg_until)
-			snprintf(buf, sizeof(buf), "%s", a->msg);
-		else if (now < a->locked_until)
-			snprintf(buf, sizeof(buf), "Locked for %d s", (int)((a->locked_until - now) / 1000) + 1);
-		else
-			snprintf(buf, sizeof(buf), "%s clients   tap to unlock", a->st.clients[0] ? a->st.clients : "0");
-		text_fit(14, 68, buf, W - 18, &C_GREY);
+	case S_STATUS:
+		draw_status(a, now);
 		break;
-	}
 	case S_PIN: {
 		static const char digits[] = "1234567890";
 		int n = strlen(a->entry), want = strlen(a->pin);
@@ -344,43 +515,50 @@ static void draw(struct app *a, int64_t now)
 		for (int i = 0; i < 10; i++) {
 			char l[2] = { digits[i], 0 };
 
-			button((i % 5) * PAD_W, (i / 5) * PAD_H, PAD_W, PAD_H, l, NULL, &C_DARK, &C_WHITE);
+			tile((i % 5) * PAD_W + 2, (i / 5) * PAD_H + 2, PAD_W - 3, PAD_H - 3, &C_CARD,
+			     &pf_big, l, &C_TEXT, NULL, NULL, NULL);
 		}
-		/* right column: progress dots on top, cancel below */
+		/* right column: progress dots on top, back below */
 		for (int i = 0; i < want; i++)
-			fill(5 * PAD_W + 6 + (i % 4) * 10, 10 + (i / 4) * 10, 7, 7,
-			     i < n ? &C_GREEN : &C_DARK);
-		button(5 * PAD_W, PAD_H, W - 5 * PAD_W, PAD_H, "X", NULL, &C_DARK, &C_ORANGE);
+			rrect(SIDE_X + 5 + (i % 4) * 10, 10 + (i / 4) * 11, 7, 7, 3,
+			      i < n ? &C_GREEN : &C_CARD_HI);
+		tile(SIDE_X, PAD_H + 2, W - SIDE_X - 2, PAD_H - 3, &C_CARD, &pf_small, "Back",
+		     &C_AMBER, NULL, NULL, NULL);
 		break;
 	}
 	case S_MENU: {
-		bool on = !strcmp(a->st.tunnel, "home") || !strcmp(a->st.tunnel, "down");
+		bool on = tunnel_on(a);
 
-		button(0, 0, 100, H, "Tunnel", on ? "turn OFF" : "turn ON",
-		       on ? &C_GREEN : &C_ORANGE, &C_BLACK);
-		button(100, 0, 92, H, "Wi-Fi", "QR code", &C_DARK, &C_WHITE);
-		button(192, 0, 92, H, "Lock", NULL, &C_DARK, &C_WHITE);
+		tile(3, 4, 68, 68, on ? &C_GREEN : &C_AMBER, &pf_small, "TUNNEL", &C_INK,
+		     &pf_big, on ? "ON" : "OFF", &C_INK);
+		tile(73, 4, 68, 68, &C_CARD, &pf_small, "UPLINK", &C_DIM, &pf_body, "Change", &C_TEXT);
+		tile(143, 4, 68, 68, &C_CARD, &pf_small, "WI-FI", &C_DIM, &pf_body, "QR code", &C_TEXT);
+		tile(213, 4, 68, 68, &C_CARD, &pf_small, "SCREEN", &C_DIM, &pf_body, "Lock", &C_TEXT);
 		break;
 	}
+	case S_UPLINK:
+		draw_uplink(a, now);
+		break;
 	case S_QR: {
 		fill(0, 0, W, H, &C_WHITE);
 		if (!a->qr_ok) {
-			text(10, 44, "No Wi-Fi key set, or too long", &C_BLACK);
+			text(&pf_body, 10, 43, "No Wi-Fi key set, or too long", &C_BLACK);
 			break;
 		}
 		int px = 2, side = a->qr.size * px, oy = (H - side) / 2, ox = oy < 8 ? 8 : oy;
+		int tx = ox + side + 14;
 
 		for (int y = 0; y < a->qr.size; y++)
 			for (int x = 0; x < a->qr.size; x++)
 				if (a->qr.m[y][x])
 					fill(ox + x * px, oy + y * px, px, px, &C_BLACK);
-		text_fit(ox + side + 12, 26, "Scan to join", W - ox - side - 14, &C_BLACK);
-		text_fit(ox + side + 12, 48, a->qr_ssid, W - ox - side - 14, &C_BLACK);
-		text_fit(ox + side + 12, 70, "tap to close", W - ox - side - 14, &C_GREY);
+		text(&pf_small, tx, 21, "SCAN TO JOIN", &C_DIM);
+		text_fit(&pf_big, tx, 47, a->qr_ssid, W - tx - 4, &C_INK);
+		text(&pf_small, tx, 66, "Tap to close", &C_DIM);
 		break;
 	}
 	case S_BUSY:
-		text_centered(0, W, 44, a->busy_msg, &C_WHITE);
+		text_centered(&pf_body, 0, W, 43, a->busy_msg, &C_TEXT);
 		break;
 	}
 }
@@ -421,6 +599,14 @@ static void pin_digit(struct app *a, char d, int64_t now)
 	}
 }
 
+static void start_scan(struct app *a)
+{
+	a->nnet = 0;
+	a->page = 0;
+	if (a->scan_pid <= 0)
+		a->scan_pid = spawn(UPLINK_HELPER " scan");
+}
+
 static void tap(struct app *a, int x, int y, int64_t now)
 {
 	switch (a->screen) {
@@ -437,7 +623,7 @@ static void tap(struct app *a, int x, int y, int64_t now)
 		a->screen = S_PIN;
 		break;
 	case S_PIN:
-		if (x < 5 * PAD_W) {
+		if (x < SIDE_X) {
 			int i = (y / PAD_H) * 5 + x / PAD_W;
 
 			if (i >= 0 && i < 10)
@@ -447,17 +633,48 @@ static void tap(struct app *a, int x, int y, int64_t now)
 		}
 		break;
 	case S_MENU:
-		if (x < 100) {
-			bool on = !strcmp(a->st.tunnel, "home") || !strcmp(a->st.tunnel, "down");
+		if (x < 72) {
+			bool on = tunnel_on(a);
 
 			snprintf(a->busy_msg, sizeof(a->busy_msg), on ? "Turning tunnel off..." : "Connecting home...");
 			a->busy_pid = spawn(on ? TUNNEL_CMD " off" : TUNNEL_CMD " on");
 			a->screen = S_BUSY;
-		} else if (x < 192) {
+		} else if (x < 142) {
+			a->msg_until = 0;
+			start_scan(a);
+			a->screen = S_UPLINK;
+		} else if (x < 212) {
 			load_qr(a);
 			a->screen = S_QR;
 		} else {
 			lock(a);
+		}
+		break;
+	case S_UPLINK:
+		if (x >= SIDE_X) {
+			if (y >= ROW_H) {
+				a->screen = S_MENU;
+			} else if (a->nnet > ROWS) {
+				a->page = (a->page + 1) % ((a->nnet + ROWS - 1) / ROWS);
+			} else {
+				start_scan(a);
+			}
+		} else if (a->scan_pid <= 0 && now >= a->msg_until) {
+			int i = a->page * ROWS + y / ROW_H;
+			char cmd[96];
+
+			if (i >= a->nnet)
+				break;
+			if (!strcmp(a->nets[i].flag, "locked")) {
+				a->msg = "Add its password in the web page";
+				a->msg_until = now + 3500;
+				break;
+			}
+			/* by line number: the SSID itself never reaches a shell */
+			snprintf(cmd, sizeof(cmd), UPLINK_HELPER " join %d", a->nets[i].line);
+			snprintf(a->busy_msg, sizeof(a->busy_msg), "Joining %.20s...", a->nets[i].ssid);
+			a->busy_pid = spawn(cmd);
+			a->screen = S_BUSY;
 		}
 		break;
 	case S_QR:
@@ -648,24 +865,38 @@ static int write_ppm(const char *prefix, const char *name)
 
 static int render_test(const char *prefix)
 {
-	struct app a = { 0 };
+	struct app a = { .st.bars = 3 };
+	static const struct net demo[] = {
+		{ 1, 4, "inuse", "Marriott_Guest" }, { 2, 3, "saved", "James iPhone" },
+		{ 3, 3, "open", "Lobby Free WiFi" }, { 4, 1, "locked", "CONF-ROOM-5G" },
+	};
 
-	snprintf(a.st.uplink, sizeof(a.st.uplink), "Marriott_Guest (wifi)");
+	snprintf(a.st.uplink, sizeof(a.st.uplink), "Marriott_Guest");
 	snprintf(a.st.clients, sizeof(a.st.clients), "3");
 	snprintf(a.st.tunnel, sizeof(a.st.tunnel), "home");
 	draw(&a, 0); write_ppm(prefix, "status-home");
 	snprintf(a.st.tunnel, sizeof(a.st.tunnel), "off");
 	draw(&a, 0); write_ppm(prefix, "status-off");
+	snprintf(a.st.tunnel, sizeof(a.st.tunnel), "paused");
+	snprintf(a.st.uplink, sizeof(a.st.uplink), "Wired");
+	a.st.bars = -1;
+	draw(&a, 0); write_ppm(prefix, "status-paused");
 	snprintf(a.st.tunnel, sizeof(a.st.tunnel), "down");
+	a.st.uplink[0] = 0;
 	a.locked_until = 25000;
 	draw(&a, 0); write_ppm(prefix, "status-down-lockout");
 	a.locked_until = 0;
+	snprintf(a.st.tunnel, sizeof(a.st.tunnel), "off");
 	snprintf(a.pin, sizeof(a.pin), "482915");
 	snprintf(a.entry, sizeof(a.entry), "48");
 	a.screen = S_PIN;
 	draw(&a, 0); write_ppm(prefix, "pin");
 	a.screen = S_MENU;
 	draw(&a, 0); write_ppm(prefix, "menu");
+	a.screen = S_UPLINK;
+	memcpy(a.nets, demo, sizeof(demo));
+	a.nnet = 4;
+	draw(&a, 0); write_ppm(prefix, "uplink");
 	a.screen = S_QR;
 	snprintf(a.qr_ssid, sizeof(a.qr_ssid), "TravelAndChill");
 	a.qr_ok = qr_encode(&a.qr, "WIFI:T:WPA;S:TravelAndChill;P:example-passphrase-123;;", -1) == 0;
@@ -679,18 +910,20 @@ static int render_test(const char *prefix)
 int main(int argc, char **argv)
 {
 	const char *fbpath = "/dev/fb0", *test = NULL;
-	struct app a = { .brightness = 8 };
+	struct app a = { .brightness = 5, .st.bars = -1 };
 	struct touch t = { .fd = -1 };
 	struct fbdev fb = { 0 };
 	int rotation = 0, opt;
+	bool print_qr = false;
 
-	while ((opt = getopt(argc, argv, "f:r:b:i:t:")) != -1) {
+	while ((opt = getopt(argc, argv, "f:r:b:i:t:q")) != -1) {
 		switch (opt) {
 		case 'f': fbpath = optarg; break;
 		case 'r': rotation = atoi(optarg); break;
 		case 'b': a.brightness = atoi(optarg); break;
 		case 'i': snprintf(t.path, sizeof(t.path), "%s", optarg); break;
 		case 't': test = optarg; break;
+		case 'q': print_qr = true; break;
 		default:
 			fprintf(stderr, "usage: slate-panel [-f fb] [-r rot] [-b brightness] [-i evdev] [-t prefix]\n");
 			return 2;
@@ -698,6 +931,16 @@ int main(int argc, char **argv)
 	}
 	if (test)
 		return render_test(test);
+	if (print_qr) {
+		/* the Wi-Fi join code as rows of 0/1, for the web page */
+		load_qr(&a);
+		for (int y = 0; a.qr_ok && y < a.qr.size; y++) {
+			for (int x = 0; x < a.qr.size; x++)
+				putchar(a.qr.m[y][x] ? '1' : '0');
+			putchar('\n');
+		}
+		return a.qr_ok ? 0 : 1;
+	}
 
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
@@ -722,6 +965,10 @@ int main(int argc, char **argv)
 		if (a.status_pid <= 0 && now >= a.next_status) {
 			a.status_pid = spawn(STATUS_HELPER " > " STATUS_FILE ".tmp && mv " STATUS_FILE ".tmp " STATUS_FILE);
 			a.next_status = now + STATUS_EVERY_MS;
+		}
+		if (a.scan_pid > 0 && waitpid(a.scan_pid, &st, WNOHANG) == a.scan_pid) {
+			a.scan_pid = 0;
+			read_scan(&a);
 		}
 		if (a.busy_pid > 0 && waitpid(a.busy_pid, &st, WNOHANG) == a.busy_pid) {
 			a.busy_pid = 0;

@@ -1,0 +1,132 @@
+#!/bin/sh
+# Wi-Fi uplink helper shared by the side screen and the travel web page.
+#   scan       write nearby networks to /tmp/slate-panel.scan, strongest first:
+#                bars|flag|radio|ssid    flag = inuse | saved | open | locked
+#   join N     join line N of the last scan (saved or open networks only)
+#   add RADIO KEYFILE SSID
+#              save an uplink and join it. The passphrase is the first line of
+#              KEYFILE (deleted afterwards), empty for an open network.
+#   forget SSID
+# Uplinks are ordinary travelmate stations: wifi-iface sections in mode sta
+# on network trm_wwan, disabled until travelmate picks one.
+
+SCAN=/tmp/slate-panel.scan
+IFACE="$(uci -q get travelmate.global.trm_iface)"
+IFACE="${IFACE:-trm_wwan}"
+
+sta_sections() {
+	local s
+	for s in $(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-iface$/\1/p"); do
+		[ "$(uci -q get wireless."$s".mode)" = sta ] && echo "$s"
+	done
+}
+
+find_sta() {	# section name of the saved uplink with SSID $1
+	local s
+	for s in $(sta_sections); do
+		[ "$(uci -q get wireless."$s".ssid)" = "$1" ] && { echo "$s"; return 0; }
+	done
+	return 1
+}
+
+scan() {
+	local radio ifn s cur dev tmp="$SCAN.$$"
+
+	: > "$tmp.saved"
+	for s in $(sta_sections); do uci -q get wireless."$s".ssid >> "$tmp.saved"; done
+	: > "$tmp.own"
+	for s in $(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-iface$/\1/p"); do
+		[ "$(uci -q get wireless."$s".mode)" = ap ] && uci -q get wireless."$s".ssid >> "$tmp.own"
+	done
+	dev="$(ip -4 route show default 2>/dev/null | awk '$0 !~ /tailscale/ {for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')"
+	cur="$([ -n "$dev" ] && iwinfo "$dev" info 2>/dev/null | sed -n 's/.*ESSID: "\(.*\)"$/\1/p')"
+
+	for radio in $(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-device$/\1/p"); do
+		ifn="$(ubus call network.wireless status 2>/dev/null | jsonfilter -e "@.$radio.interfaces[0].ifname")"
+		[ -n "$ifn" ] || continue
+		iwinfo "$ifn" scan 2>/dev/null | awk -v radio="$radio" '
+			/ESSID: "/ { s = $0; sub(/^[^"]*"/, "", s); sub(/"$/, "", s); ssid = s }
+			/Signal: -/ { for (i = 1; i < NF; i++) if ($i == "Signal:") sig = $(i + 1) }
+			/Encryption:/ {
+				if (ssid != "") print sig "|" ($2 == "none" ? "open" : "locked") "|" radio "|" ssid
+				ssid = ""
+			}'
+	done | sort -t'|' -k1,1nr | CUR="$cur" awk -v savedf="$tmp.saved" -v ownf="$tmp.own" '
+		BEGIN {
+			while ((getline l < savedf) > 0) saved[l] = 1
+			while ((getline l < ownf) > 0) own[l] = 1
+		}
+		{
+			p = index($0, "|"); sig = substr($0, 1, p - 1); r = substr($0, p + 1)
+			p = index(r, "|"); flag = substr(r, 1, p - 1); r = substr(r, p + 1)
+			p = index(r, "|"); radio = substr(r, 1, p - 1); ssid = substr(r, p + 1)
+			if (ssid in seen || ssid in own) next
+			seen[ssid] = 1
+			if (ssid == ENVIRON["CUR"]) flag = "inuse"
+			else if (ssid in saved) flag = "saved"
+			bars = sig >= -55 ? 4 : sig >= -67 ? 3 : sig >= -75 ? 2 : sig >= -85 ? 1 : 0
+			print bars "|" flag "|" radio "|" ssid
+		}' > "$tmp"
+	rm -f "$tmp.saved" "$tmp.own"
+	mv "$tmp" "$SCAN"
+}
+
+add() {	# radio, key, ssid
+	local radio="$1" key="$2" ssid="$3" s
+
+	case "$radio" in radio[0-9]|radio[0-9][0-9]) ;; *) echo "bad radio" >&2; return 1 ;; esac
+	[ -n "$ssid" ] && [ "${#ssid}" -le 32 ] || { echo "bad ssid" >&2; return 1; }
+	if [ -n "$key" ] && { [ "${#key}" -lt 8 ] || [ "${#key}" -gt 63 ]; }; then
+		echo "password must be 8 to 63 characters" >&2
+		return 1
+	fi
+	s="$(find_sta "$ssid")" || s="$(uci add wireless wifi-iface)"
+	uci -q batch <<-EOT
+		set wireless.$s.device='$radio'
+		set wireless.$s.mode='sta'
+		set wireless.$s.network='$IFACE'
+		set wireless.$s.disabled='1'
+	EOT
+	uci set wireless."$s".ssid="$ssid"
+	if [ -n "$key" ]; then
+		uci set wireless."$s".encryption='sae-mixed'
+		uci set wireless."$s".key="$key"
+	else
+		uci set wireless."$s".encryption='none'
+		uci -q delete wireless."$s".key
+	fi
+	uci commit wireless
+	/etc/init.d/travelmate restart
+}
+
+case "$1" in
+scan)
+	scan
+	;;
+join)
+	case "$2" in ''|*[!0-9]*) exit 1 ;; esac
+	IFS='|' read -r _bars flag radio ssid <<-EOT
+		$(sed -n "${2}p" "$SCAN" 2>/dev/null)
+	EOT
+	case "$flag" in
+	open) add "$radio" "" "$ssid" ;;
+	saved|inuse) /etc/init.d/travelmate restart ;;
+	*) exit 1 ;;
+	esac
+	;;
+add)
+	key="$(head -n 1 "$3" 2>/dev/null)"
+	rm -f "$3"
+	add "$2" "$key" "$4"
+	;;
+forget)
+	s="$(find_sta "$2")" || exit 1
+	uci delete wireless."$s"
+	uci commit wireless
+	/etc/init.d/travelmate restart
+	;;
+*)
+	echo "usage: $0 scan | join N | add RADIO KEYFILE SSID | forget SSID" >&2
+	exit 2
+	;;
+esac

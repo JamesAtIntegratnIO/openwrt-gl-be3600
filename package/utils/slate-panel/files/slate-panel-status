@@ -1,7 +1,16 @@
 #!/bin/sh
 # Feeds /usr/bin/slate-panel.
-#   (no args)  tunnel=home|off|down|paused, uplink=..., clients=N
+#   (no args)  tunnel=home|off|down|paused, uplink=NAME (empty if none),
+#              bars=0-4 (-1 unless Wi-Fi), clients=N
 #   wifi       ssid=... and key=... of the first enabled AP on the lan network
+
+dbm_bars() {
+	if [ "$1" -ge -55 ]; then echo 4
+	elif [ "$1" -ge -67 ]; then echo 3
+	elif [ "$1" -ge -75 ]; then echo 2
+	elif [ "$1" -ge -85 ]; then echo 1
+	else echo 0; fi
+}
 
 if [ "$1" = wifi ]; then
 	for s in $(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-iface$/\1/p"); do
@@ -32,20 +41,26 @@ else
 fi
 echo "tunnel=$tunnel"
 
-uplink=none
+uplink=
+bars=-1
 dev="$(ip -4 route show default 2>/dev/null | awk '$0 !~ /tailscale/ {for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')"
 if [ -n "$dev" ]; then
-	ssid="$(iwinfo "$dev" info 2>/dev/null | sed -n 's/.*ESSID: "\(.*\)"$/\1/p')"
+	info="$(iwinfo "$dev" info 2>/dev/null)"
+	ssid="$(echo "$info" | sed -n 's/.*ESSID: "\(.*\)"$/\1/p')"
 	if [ -n "$ssid" ]; then
-		uplink="$ssid (wifi)"
+		uplink="$ssid"
+		sig="$(echo "$info" | sed -n 's/.*Signal: \(-[0-9]*\) dBm.*/\1/p')"
+		bars=0
+		[ -n "$sig" ] && bars=$(dbm_bars "$sig")
 	else
 		case "$dev" in
-		usb*|wwan*|eth1*) uplink="$dev (tether)" ;;
-		*) uplink="$dev (wired)" ;;
+		usb*|wwan*|eth1*) uplink="Phone tether" ;;
+		*) uplink="Wired" ;;
 		esac
 	fi
 fi
 echo "uplink=$uplink"
+echo "bars=$bars"
 
 n=0
 for d in $(iwinfo 2>/dev/null | sed -n 's/^\([^ ]*\) *ESSID.*/\1/p'); do
