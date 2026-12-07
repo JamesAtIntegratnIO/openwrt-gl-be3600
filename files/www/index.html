@@ -17,7 +17,7 @@
 	--warn:#cf9a43; --warn-surface:#2f210c; --warn-border:#553a08;
 	--bad:#f47983; --bad-surface:#39191b; --bad-border:#67282e;
 	--act-ink:#0a0c10;
-	--signal:#f26a35; /* the mark only */
+	--signal:#f26a35; --paper:#f3f7fc; /* the mark only */
 	--sans:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
 	--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
 	--radius:6px; --pill:999px;
@@ -48,6 +48,7 @@ a:hover { text-decoration-color:var(--text); }
 .chip { display:inline-flex; align-items:center; gap:var(--s2); padding:2px 10px; border-radius:var(--pill);
 	border:1px solid var(--line); background:var(--well); color:var(--dim);
 	font-size:12px; font-weight:600; text-transform:uppercase; letter-spacing:.06em; white-space:nowrap; }
+.chip.on { color:var(--text); background:var(--raise); }
 .chip.ok { color:var(--ok); background:var(--ok-surface); border-color:var(--ok-border); }
 .chip.warn { color:var(--warn); background:var(--warn-surface); border-color:var(--warn-border); }
 .chip.bad { color:var(--bad); background:var(--bad-surface); border-color:var(--bad-border); }
@@ -70,7 +71,7 @@ a.tile:hover { border-color:var(--dim); }
 .logo { width:44px; height:44px; flex:none; display:grid; place-items:center; border:1px solid var(--line); border-radius:var(--radius); background:var(--well); color:var(--dim); overflow:hidden; }
 .logo img { display:block; max-width:32px; max-height:32px; }
 .logo.fill img { width:100%; height:100%; max-width:none; max-height:none; }
-.logo.paper { background:#fff; }
+.logo.paper { background:var(--paper); }
 .logo svg { width:24px; height:24px; }
 .logo .fallback { display:none; }
 .logo.noimg { background:var(--well); } .logo.noimg img { display:none; } .logo.noimg .fallback { display:block; }
@@ -157,9 +158,9 @@ async function paint() {
 		sum.push(span("sep", "\u00b7"), span("mono", String(s.clients)), s.clients === 1 ? " device" : " devices");
 		$("sum").replaceChildren(...sum);
 		$("s-chips").replaceChildren(
-			span("chip " + (s.tunnel === "home" ? "ok" : s.mode === "on" ? "warn" : ""), s.mode === "on" ? "Home tunnel on" : "Home tunnel off"),
-			span("chip " + (s.banip ? "ok" : "warn"), s.banip ? "Attackers blocked" : "Attacker blocking off"),
-			span("chip " + (s.adblock ? "ok" : "warn"), s.adblock ? "Ads blocked" : "Ad blocking off"));
+			span("chip " + (s.tunnel === "home" ? "on" : s.mode === "on" ? "warn" : ""), s.mode === "on" ? "Home tunnel on" : "Home tunnel off"),
+			span("chip " + (s.banip ? "on" : "warn"), s.banip ? "Attackers blocked" : "Attacker blocking off"),
+			span("chip " + (s.adblock ? "on" : "warn"), s.adblock ? "Ads blocked" : "Ad blocking off"));
 	} catch (e) {
 		$("status").className = "panel status";
 		$("s-big").textContent = "Status not recorded"; $("s-why").textContent = "The router did not answer. The pages below still open.";

@@ -17,7 +17,7 @@
 	--warn:#cf9a43; --warn-surface:#2f210c; --warn-border:#553a08;
 	--bad:#f47983; --bad-surface:#39191b; --bad-border:#67282e;
 	--act-ink:#0a0c10;
-	--signal:#f26a35; /* the mark only */
+	--signal:#f26a35; --paper:#f3f7fc; --ink-fixed:#0a0c10; /* the mark only */
 	--sans:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
 	--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
 	--radius:6px; --pill:999px;
@@ -112,7 +112,8 @@ main { padding:var(--s5) 24px 48px; max-width:60rem; width:100%; }
 .sub { color:var(--dim); font-size:13px; }
 .pill { display:inline-flex; align-items:center; padding:2px 10px; border-radius:var(--pill); border:1px solid var(--line); background:var(--well); color:var(--dim);
 	font-size:12px; font-weight:600; text-transform:uppercase; letter-spacing:.06em; white-space:nowrap; }
-.pill.green { color:var(--ok); background:var(--ok-surface); border-color:var(--ok-border); }
+.pill.green { color:var(--text); background:var(--raise); border-color:var(--line); } /* a state that is simply on: neutral */
+.pill.pass { color:var(--ok); background:var(--ok-surface); border-color:var(--ok-border); } /* the verdict, beside its word */
 .pill.amber { color:var(--warn); background:var(--warn-surface); border-color:var(--warn-border); }
 .pill.red { color:var(--bad); background:var(--bad-surface); border-color:var(--bad-border); }
 .pill.blue { color:var(--said); }
@@ -123,9 +124,7 @@ body[data-tab=internet] #clash { display:none; }
 
 .ico { width:36px; height:36px; border-radius:var(--radius); display:grid; place-items:center; flex:none; background:var(--well); border:1px solid var(--line); color:var(--dim); }
 .ico svg { width:19px; height:19px; }
-.ico.green { color:var(--ok); border-color:var(--ok-border); background:var(--ok-surface); }
-.ico.amber { color:var(--warn); border-color:var(--warn-border); background:var(--warn-surface); }
-.ico.red { color:var(--bad); border-color:var(--bad-border); background:var(--bad-surface); }
+.ico.green { color:var(--text); background:var(--raise); }
 .hero { border-left:3px solid var(--ok); padding:var(--s5); }
 .hero.amber { border-left-color:var(--warn); } .hero.red { border-left-color:var(--bad); }
 .hero .big { font-size:1.2rem; font-weight:600; }
@@ -143,10 +142,10 @@ body[data-tab=internet] #clash { display:none; }
 .path .dot { width:44px; height:44px; border-radius:var(--radius); margin:0 auto var(--s2); display:grid; place-items:center; background:var(--well); border:1px solid var(--line); color:var(--dim); }
 .path .dot svg { width:22px; height:22px; }
 .path .dot.ok { color:var(--text); }
-.path .dot.bad { background:var(--bad-surface); border-color:var(--bad-border); color:var(--bad); }
+.path .dot.bad { color:var(--faint); border-style:dashed; }
 .path .link { flex:1; height:1px; background:var(--line); position:relative; top:-13px; }
 .path .link.ok { background:var(--faint); }
-.path .link.home { background:none; height:0; border-top:2px dashed var(--ok); }
+.path .link.home { background:none; height:0; border-top:2px dashed var(--text); }
 .path .cap { font-size:12px; color:var(--dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 
 .bars { display:inline-flex; align-items:flex-end; gap:2px; height:16px; flex:none; }
@@ -157,15 +156,15 @@ body[data-tab=internet] #clash { display:none; }
 
 .switch { position:relative; width:46px; height:26px; border-radius:var(--pill); background:var(--well); border:1px solid var(--line); padding:0; flex:none; }
 .switch::after { content:""; position:absolute; top:3px; left:3px; width:18px; height:18px; border-radius:50%; background:var(--dim); }
-.switch[aria-checked=true] { background:var(--ok-surface); border-color:var(--ok-border); }
-.switch[aria-checked=true]::after { transform:translateX(20px); background:var(--ok); }
+.switch[aria-checked=true] { background:var(--raise); border-color:var(--dim); }
+.switch[aria-checked=true]::after { transform:translateX(20px); background:var(--text); }
 
 .stats { display:grid; grid-template-columns:repeat(auto-fit, minmax(8.5rem, 1fr)); gap:var(--s4); }
 .stat { background:var(--well); border:1px solid var(--line); border-radius:var(--radius); padding:10px var(--s4); }
 .stat .sub { font-size:12px; font-weight:600; text-transform:uppercase; letter-spacing:.07em; }
 .stat b { display:block; font:400 1.1rem/1.5 var(--mono); font-variant-numeric:tabular-nums; margin-top:2px; }
 #nets > .row:first-child { margin-top:var(--s4); padding-top:var(--s4); border-top:1px solid var(--line); }
-.qr { background:#fff; padding:10px; border-radius:var(--radius); width:190px; height:190px; flex:none; }
+.qr { background:var(--paper); padding:10px; border-radius:var(--radius); width:190px; height:190px; flex:none; }
 .qr canvas { width:100%; height:100%; image-rendering:pixelated; }
 input[type=range] { width:100%; accent-color:var(--text); }
 
@@ -498,8 +497,8 @@ function render() {
 	} else clash.className = "notice hidden";
 
 	/* headline: one sentence that says where things stand */
-	const hero = { home: ["Online, through home", "Everything leaves by your home connection. This network only sees an encrypted tunnel.", "", "Protected", "green"],
-		off: ["Online", "Devices use this network's internet directly. Turn on the home tunnel under Security to hide what you do from it.", "", "Online", "green"],
+	const hero = { home: ["Online, through home", "Everything leaves by your home connection. This network only sees an encrypted tunnel.", "", "Protected", "pass"],
+		off: ["Online", "Devices use this network's internet directly. Turn on the home tunnel under Security to hide what you do from it.", "", "Online", "pass"],
 		direct: ["Online, going direct for now", "The home tunnel is on but home can't be reached from here. The router keeps retrying.", "amber", "Direct for now", "amber"],
 		paused: ["Online, home access paused", "This network uses the same addresses as home. It comes back by itself on another network.", "amber", "Home paused", "amber"],
 		signin: ["Sign in to this network", "", "amber", "Sign-in needed", "amber"],
@@ -591,9 +590,9 @@ function render() {
 		st.tunnel === "direct" ? "On, but home is unreachable. Going direct until it answers." :
 		"Off. Devices use this network's internet directly.";
 	pill($("tun-pill"), { home: "Protected", down: "Down", paused: "Paused", off: "Direct", signin: "Sign in", direct: "Direct for now" }[st.tunnel] || "",
-		{ home: "green", down: "red", paused: "amber", off: "", signin: "amber", direct: "amber" }[st.tunnel]);
+		{ home: "pass", down: "red", paused: "amber", off: "", signin: "amber", direct: "amber" }[st.tunnel]);
 	ico("tun-ico", { home: "green", down: "red", paused: "amber", signin: "amber", direct: "amber" }[st.tunnel]);
-	pill($("sec-pill"), st.tunnel === "home" ? "Protected" : "", "green");
+	pill($("sec-pill"), st.tunnel === "home" ? "Protected" : "", "pass");
 	const pr = st.protect || {}, hidden = pr.wan_input === "DROP";
 	$("fw-name").textContent = hidden ? "Hidden from this network" : "Closed to this network";
 	$("fw-sub").textContent = hidden ? "The router answers nothing from the hotel side, not even a ping, and does not announce its name."
@@ -766,8 +765,9 @@ async function loadQr() {
 		if (!n) return;
 		c.width = c.height = n;
 		const ctx = c.getContext("2d");
-		ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, n, n);
-		ctx.fillStyle = "#000";
+		const cs = getComputedStyle(document.documentElement);
+		ctx.fillStyle = cs.getPropertyValue("--paper").trim(); ctx.fillRect(0, 0, n, n);
+		ctx.fillStyle = cs.getPropertyValue("--ink-fixed").trim();
 		q.rows.forEach((row, y) => { for (let x = 0; x < n; x++) if (row[x] === "1") ctx.fillRect(x, y, 1, 1); });
 	} catch (e) { /* no key set yet */ }
 }
