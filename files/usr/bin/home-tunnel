@@ -72,9 +72,11 @@ status)
 guard)
 	pidof tailscaled >/dev/null || exit 0
 	if out="$(uplink_collides)"; then
+		# act and log once per collision, not every minute
+		[ "$(cat /tmp/home-tunnel.collision 2>/dev/null)" = "$out" ] && exit 0
 		tailscale set --accept-routes=false
 		[ "$(cat "$STATE" 2>/dev/null)" = on ] && dns_uplink
-		touch /tmp/home-tunnel.collision
+		echo "$out" > /tmp/home-tunnel.collision
 		log "route collision ($out): home subnet routes paused"
 	elif [ -f /tmp/home-tunnel.collision ]; then
 		rm -f /tmp/home-tunnel.collision

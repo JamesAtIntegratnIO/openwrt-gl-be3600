@@ -22,6 +22,7 @@
  *   slate-panel [-f /dev/fb0] [-r 0|90|180|270] [-b brightness]
  *               [-i /dev/input/eventN]
  *               [-t prefix]   render every screen to prefix-NAME.ppm and exit
+ *               [-l]          light theme (dark text on white)
  *               [-q]          print the Wi-Fi join QR code as rows of 0/1 and exit
  */
 #define _GNU_SOURCE
@@ -65,11 +66,27 @@
 #define LOCKOUT_MAX_S	900
 
 struct rgb { uint8_t r, g, b; };
+/* C_BG..C_CARD_HI follow the theme; the rest are fixed */
 static const struct rgb C_BLACK = { 0, 0, 0 }, C_WHITE = { 255, 255, 255 },
-	C_TEXT = { 240, 242, 245 }, C_DIM = { 132, 140, 154 },
-	C_CARD = { 30, 33, 40 }, C_CARD_HI = { 58, 63, 75 }, C_INK = { 10, 12, 16 },
-	C_GREEN = { 64, 196, 112 }, C_AMBER = { 242, 166, 60 },
-	C_RED = { 236, 82, 82 }, C_BLUE = { 96, 165, 255 };
+	C_INK = { 10, 12, 16 }, C_GREEN = { 64, 196, 112 }, C_AMBER = { 242, 166, 60 },
+	C_RED = { 236, 82, 82 };
+static struct rgb C_BG = { 0, 0, 0 }, C_TEXT = { 240, 242, 245 }, C_DIM = { 132, 140, 154 },
+	C_CARD = { 30, 33, 40 }, C_CARD_HI = { 58, 63, 75 }, C_BLUE = { 96, 165, 255 },
+	C_WARN = { 242, 166, 60 }, C_OK = { 64, 196, 112 }, C_BAD = { 236, 82, 82 };
+
+/* The panel shows dark colours washed out; a white background reads better */
+static void theme_light(void)
+{
+	C_BG = (struct rgb){ 255, 255, 255 };
+	C_TEXT = (struct rgb){ 10, 12, 16 };
+	C_DIM = (struct rgb){ 84, 92, 108 };
+	C_CARD = (struct rgb){ 226, 230, 238 };
+	C_CARD_HI = (struct rgb){ 186, 192, 204 };
+	C_BLUE = (struct rgb){ 20, 92, 200 };
+	C_WARN = (struct rgb){ 168, 92, 0 };
+	C_OK = (struct rgb){ 14, 122, 62 };
+	C_BAD = (struct rgb){ 196, 32, 32 };
+}
 
 static uint8_t canvas[H][W][3];
 static volatile sig_atomic_t stop;
@@ -437,17 +454,17 @@ static void draw_status(struct app *a, int64_t now)
 	if (a->st.bars >= 0)
 		bars(xr - 22, 6, a->st.bars, &C_TEXT);
 	text_fit(&pf_body, x, 43, a->st.uplink[0] ? a->st.uplink : "No internet", xr - x,
-		 a->st.uplink[0] ? &C_TEXT : &C_AMBER);
+		 a->st.uplink[0] ? &C_TEXT : &C_WARN);
 
 	if (a->msg && now < a->msg_until) {
 		note = a->msg;
-		nc = &C_AMBER;
+		nc = &C_WARN;
 	} else if (now < a->locked_until) {
 		snprintf(buf, sizeof(buf), "Locked for %d s", (int)((a->locked_until - now) / 1000) + 1);
 		note = buf;
-		nc = &C_RED;
+		nc = &C_BAD;
 	} else if (note) {
-		nc = tc;
+		nc = tc == &C_RED ? &C_BAD : &C_WARN;
 	}
 	if (note) {
 		text_fit(&pf_small, x, 65, note, xr - x, nc);
@@ -456,7 +473,7 @@ static void draw_status(struct app *a, int64_t now)
 			 !strcmp(a->st.clients, "1") ? "" : "s");
 		text(&pf_small, x, 65, buf, &C_DIM);
 		text_right(&pf_small, xr, 65, "unlock", &C_DIM);
-		padlock(xr - text(&pf_small, 0, 0, "unlock", NULL) - 16, 53, &C_DIM, &C_BLACK);
+		padlock(xr - text(&pf_small, 0, 0, "unlock", NULL) - 16, 53, &C_DIM, &C_BG);
 	}
 }
 
@@ -472,7 +489,7 @@ static void draw_uplink(struct app *a, int64_t now)
 		snprintf(l1, sizeof(l1), "%.*s", nl ? (int)(nl - a->msg) : 47, a->msg);
 		text_centered(&pf_body, 0, SIDE_X, nl ? 32 : 43, l1, &C_TEXT);
 		if (nl)
-			text_centered(&pf_small, 0, SIDE_X, 54, nl + 1, &C_AMBER);
+			text_centered(&pf_small, 0, SIDE_X, 54, nl + 1, &C_WARN);
 	} else if (a->scan_pid > 0) {
 		text_centered(&pf_body, 0, SIDE_X, 43, "Looking for networks...", &C_DIM);
 	} else if (!a->nnet) {
@@ -487,10 +504,10 @@ static void draw_uplink(struct app *a, int64_t now)
 		if (!n)
 			break;
 		if (!strcmp(n->flag, "inuse")) {
-			fc = &C_GREEN;
+			fc = &C_OK;
 			flag = "in use";
 		} else if (!strcmp(n->flag, "saved")) {
-			fc = &C_GREEN;
+			fc = &C_OK;
 			flag = "saved";
 		} else if (!strcmp(n->flag, "open")) {
 			fc = &C_BLUE;
@@ -504,13 +521,13 @@ static void draw_uplink(struct app *a, int64_t now)
 	}
 	tile(SIDE_X, 2, W - SIDE_X - 2, ROW_H - 2, &C_CARD, &pf_small,
 	     pages > 1 ? "More" : "Rescan", &C_TEXT, NULL, NULL, NULL);
-	tile(SIDE_X, 2 + ROW_H, W - SIDE_X - 2, ROW_H - 2, &C_CARD, &pf_small, "Back", &C_AMBER,
+	tile(SIDE_X, 2 + ROW_H, W - SIDE_X - 2, ROW_H - 2, &C_CARD, &pf_small, "Back", &C_WARN,
 	     NULL, NULL, NULL);
 }
 
 static void draw(struct app *a, int64_t now)
 {
-	fill(0, 0, W, H, &C_BLACK);
+	fill(0, 0, W, H, &C_BG);
 	switch (a->screen) {
 	case S_STATUS:
 		draw_status(a, now);
@@ -528,9 +545,9 @@ static void draw(struct app *a, int64_t now)
 		/* right column: progress dots on top, back below */
 		for (int i = 0; i < want; i++)
 			rrect(SIDE_X + 5 + (i % 4) * 10, 10 + (i / 4) * 11, 7, 7, 3,
-			      i < n ? &C_GREEN : &C_CARD_HI);
+			      i < n ? &C_OK : &C_CARD_HI);
 		tile(SIDE_X, PAD_H + 2, W - SIDE_X - 2, PAD_H - 3, &C_CARD, &pf_small, "Back",
-		     &C_AMBER, NULL, NULL, NULL);
+		     &C_WARN, NULL, NULL, NULL);
 		break;
 	}
 	case S_MENU: {
@@ -927,7 +944,7 @@ int main(int argc, char **argv)
 	int rotation = 0, opt;
 	bool print_qr = false;
 
-	while ((opt = getopt(argc, argv, "f:r:b:i:t:q")) != -1) {
+	while ((opt = getopt(argc, argv, "f:r:b:i:t:ql")) != -1) {
 		switch (opt) {
 		case 'f': fbpath = optarg; break;
 		case 'r': rotation = atoi(optarg); break;
@@ -935,8 +952,9 @@ int main(int argc, char **argv)
 		case 'i': snprintf(t.path, sizeof(t.path), "%s", optarg); break;
 		case 't': test = optarg; break;
 		case 'q': print_qr = true; break;
+		case 'l': theme_light(); break;
 		default:
-			fprintf(stderr, "usage: slate-panel [-f fb] [-r rot] [-b brightness] [-i evdev] [-t prefix]\n");
+			fprintf(stderr, "usage: slate-panel [-f fb] [-r rot] [-b brightness] [-l] [-i evdev] [-t prefix] [-q]\n");
 			return 2;
 		}
 	}
