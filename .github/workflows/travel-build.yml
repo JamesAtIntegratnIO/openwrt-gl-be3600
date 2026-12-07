@@ -49,6 +49,9 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
 
+      - name: Kernel patches apply
+        run: scripts/travel/check-kernel-patches.sh
+
       - name: Install build dependencies
         run: |
           sudo apt-get update -qq
