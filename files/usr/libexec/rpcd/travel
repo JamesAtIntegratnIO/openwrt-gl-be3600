@@ -91,7 +91,9 @@ status() {
 	json_add_boolean banip_installed "$([ -x /etc/init.d/banip ] && echo 1 || echo 0)"
 	json_add_string banip_status "$(jsonfilter -i /var/run/banIP/banIP.runtime.json -e '@.status' 2>/dev/null)"
 	v="$(jsonfilter -i /var/run/banIP/banIP.runtime.json -e '@.element_count' 2>/dev/null)"
-	json_add_int banip_count "${v%% *}"
+	# "226 721 (chains: 7, sets: 21, rules: 53)": the digits before the "("
+	v="$(echo "${v%%(*}" | tr -cd '0-9')"
+	json_add_int banip_count "${v:-0}"
 	json_add_boolean adblock "$([ "$(uci -q get adblock.global.adb_enabled)" = 1 ] && echo 1 || echo 0)"
 	json_add_boolean adblock_installed "$([ -x /etc/init.d/adblock ] && echo 1 || echo 0)"
 	json_add_string adblock_status "$(jsonfilter -i /var/run/adblock/adblock.runtime.json -e '@.adblock_status' 2>/dev/null)"
@@ -127,12 +129,28 @@ networks() {
 	json_dump
 }
 
+# Sites the owner always allows. Kept in our own file and mirrored into the
+# adblock (names) and banIP (addresses the name resolves to) allowlists.
+ALLOW=/etc/travel-allow.list
+allow_apply() {
+	( [ -x /etc/init.d/adblock ] && /etc/init.d/adblock restart
+	  [ -x /etc/init.d/banip ] && /etc/init.d/banip restart ) >/dev/null 2>&1 &
+}
+allow_list() {
+	local d
+	json_init
+	json_add_array sites
+	while read -r d; do [ -n "$d" ] && json_add_string "" "$d"; done < "$ALLOW" 2>/dev/null
+	json_close_array
+	json_dump
+}
+
 ok() { echo '{"ok":true}'; }
 fail() { json_init; json_add_boolean ok 0; json_add_string error "$1"; json_dump; }
 
 case "$1" in
 list)
-	echo '{"status":{},"scan":{},"qr":{},"join":{"ssid":"s","radio":"s","key":"s","mac":"s"},"forget":{"ssid":"s"},"tunnel":{"on":true},"wifi_set":{"ssid":"s","key":"s","off":"s","security":"s"},"protect_set":{"banip":true,"adblock":true},"lists_update":{},"screen_set":{"brightness":1,"pin":"s"},"reboot":{}}'
+	echo '{"status":{},"scan":{},"qr":{},"join":{"ssid":"s","radio":"s","key":"s","mac":"s"},"forget":{"ssid":"s"},"tunnel":{"on":true},"wifi_set":{"ssid":"s","key":"s","off":"s","security":"s"},"protect_set":{"banip":true,"adblock":true},"lists_update":{},"allow_list":{},"allow_add":{"site":"s"},"allow_del":{"site":"s"},"screen_set":{"brightness":1,"pin":"s"},"reboot":{}}'
 	;;
 call)
 	input="$(cat)"
@@ -259,6 +277,35 @@ call)
 			( /etc/init.d/adblock restart ) >/dev/null 2>&1 &
 		fi
 		ok
+		;;
+	allow_list)
+		allow_list
+		;;
+	allow_add|allow_del)
+		json_load "$input" 2>/dev/null || { fail "bad request"; exit 0; }
+		json_get_var site site
+		site="$(printf '%s' "$site" | tr 'A-Z' 'a-z')"
+		# a plain host name: letters, digits, dashes and dots, with at least one dot
+		case "$site" in
+		''|*[!a-z0-9.-]*|.*|*.|-*|*..*|*.-*|*-.*) fail "That doesn't look like a site name, e.g. example.com"; exit 0 ;;
+		*.*) ;;
+		*) fail "That doesn't look like a site name, e.g. example.com"; exit 0 ;;
+		esac
+		[ "${#site}" -le 253 ] || { fail "Name is too long"; exit 0; }
+		touch "$ALLOW"
+		# tell the page whether the ad blocker was answering "no such name" for it
+		was=0
+		[ "$2" = allow_add ] && nslookup "$site" 127.0.0.1 2>&1 | grep -q NXDOMAIN && was=1
+		for f in "$ALLOW" /etc/adblock/adblock.allowlist /etc/banip/banip.allowlist; do
+			[ -f "$f" ] || continue
+			if [ "$2" = allow_add ]; then
+				grep -qxF "$site" "$f" || echo "$site" >> "$f"
+			else
+				grep -vxF "$site" "$f" > "$f.tmp"; cat "$f.tmp" > "$f"; rm -f "$f.tmp"
+			fi
+		done
+		allow_apply
+		json_init; json_add_boolean ok 1; json_add_boolean was_blocked "$was"; json_dump
 		;;
 	lists_update)
 		( /usr/libexec/travel-lists now ) >/dev/null 2>&1 &
