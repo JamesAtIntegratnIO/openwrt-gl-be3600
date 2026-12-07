@@ -132,9 +132,28 @@ networks() {
 # Sites the owner always allows. Kept in our own file and mirrored into the
 # adblock (names) and banIP (addresses the name resolves to) allowlists.
 ALLOW=/etc/travel-allow.list
+# Both services ignore a restart while they are still busy with the previous
+# one, so changes made in quick succession would be lost. Mark the list dirty
+# and let one worker restart them until no change is left.
+allow_busy() {
+	[ "$(jsonfilter -i /var/run/banIP/banIP.runtime.json -e '@.status' 2>/dev/null)" = processing ] ||
+	[ "$(jsonfilter -i /var/run/adblock/adblock.runtime.json -e '@.adblock_status' 2>/dev/null)" = processing ]
+}
 allow_apply() {
-	( [ -x /etc/init.d/adblock ] && /etc/init.d/adblock restart
-	  [ -x /etc/init.d/banip ] && /etc/init.d/banip restart ) >/dev/null 2>&1 &
+	touch /tmp/travel-allow.dirty
+	(
+		mkdir /tmp/travel-allow.lock 2>/dev/null || exit 0
+		trap 'rmdir /tmp/travel-allow.lock' EXIT
+		while [ -e /tmp/travel-allow.dirty ]; do
+			n=0; while allow_busy && [ $n -lt 120 ]; do sleep 2; n=$((n + 1)); done
+			rm -f /tmp/travel-allow.dirty
+			[ -x /etc/init.d/adblock ] && /etc/init.d/adblock restart
+			[ -x /etc/init.d/banip ] && /etc/init.d/banip restart
+			# right after a restart the status reads "stopped" for a moment
+			sleep 5
+			n=0; while allow_busy && [ $n -lt 120 ]; do sleep 2; n=$((n + 1)); done
+		done
+	) >/dev/null 2>&1 &
 }
 allow_list() {
 	local d
@@ -142,6 +161,7 @@ allow_list() {
 	json_add_array sites
 	while read -r d; do [ -n "$d" ] && json_add_string "" "$d"; done < "$ALLOW" 2>/dev/null
 	json_close_array
+	json_add_boolean applying "$([ -d /tmp/travel-allow.lock ] && echo 1 || echo 0)"
 	json_dump
 }
 
@@ -295,13 +315,16 @@ call)
 		touch "$ALLOW"
 		# tell the page whether the ad blocker was answering "no such name" for it
 		was=0
-		[ "$2" = allow_add ] && nslookup "$site" 127.0.0.1 2>&1 | grep -q NXDOMAIN && was=1
+		[ "$2" = allow_add ] && [ ! -d /tmp/travel-allow.lock ] && nslookup "$site" 127.0.0.1 2>&1 | grep -q NXDOMAIN && was=1
 		for f in "$ALLOW" /etc/adblock/adblock.allowlist /etc/banip/banip.allowlist; do
 			[ -f "$f" ] || continue
 			if [ "$2" = allow_add ]; then
 				grep -qxF "$site" "$f" || echo "$site" >> "$f"
 			else
-				grep -vxF "$site" "$f" > "$f.tmp"; cat "$f.tmp" > "$f"; rm -f "$f.tmp"
+				# banIP also keeps the addresses it resolved the name to, as
+				# "<ip>   # '<name>' added on <date>" lines: drop those too
+				grep -vxF "$site" "$f" | grep -vF "# '$site' added on" > "$f.tmp"
+				cat "$f.tmp" > "$f"; rm -f "$f.tmp"
 			fi
 		done
 		allow_apply
