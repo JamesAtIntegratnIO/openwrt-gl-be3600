@@ -1,0 +1,9 @@
+#!/bin/sh /etc/rc.common
+# After a self-update, check that the router came back whole and record the
+# result for the travel page (/etc/travel-update.last).
+START=99
+
+boot() {
+	[ -f /etc/travel-update.pending ] || return 0
+	( /usr/libexec/travel-update health ) >/dev/null 2>&1 &
+}

@@ -3,6 +3,17 @@ name: Travel image build
 # Builds the GL-BE3600 travel-router image (port's extended config +
 # travel/travel.config + files/). Runs on PRs, on pushes to the default
 # branch, by hand, and from the weekly sync workflow.
+#
+# Two paths, so a change to scripts or pages does not recompile OpenWrt:
+#   full  toolchain, kernel and every package (ccache carried between runs).
+#         It also produces an ImageBuilder holding every built package and
+#         caches it under a hash of everything that is compiled.
+#   fast  taken when that hash already has a cached ImageBuilder, i.e. the
+#         commit differs from a fully built one only under files/ (uci-defaults,
+#         shell, rpcd, web pages) or in docs. It repacks the root filesystem
+#         with the current files/: no compiling, a few minutes.
+# The fast image must contain exactly the packages of the full build it came
+# from, or the job fails.
 
 on:
   pull_request:
@@ -14,6 +25,10 @@ on:
     inputs:
       release:
         description: Publish the image as a GitHub release
+        type: boolean
+        default: false
+      full:
+        description: Force a full build even if a cached ImageBuilder matches
         type: boolean
         default: false
   workflow_call:
@@ -39,17 +54,52 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      # Everything that ends up compiled, hashed. files/ is only copied into
+      # the image and docs do not affect it. The workflows are left out too, so
+      # fixing a CI step does not cost a full build: after changing how this
+      # workflow configures or compiles the build, run it once with "full".
+      - name: Plan
+        id: plan
+        run: |
+          base=$(git ls-tree -r HEAD | grep -v -P '\t(files/|travel/[^/]*\.md$|README\.md$|\.github/)' | sha256sum | cut -c1-24)
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "stamp=$(date -u +%Y.%m.%d)-$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Look for a cached ImageBuilder
+        id: ib
+        if: ${{ !inputs.full }}
+        uses: actions/cache/restore@v4
+        with:
+          path: ib
+          key: ib-${{ steps.plan.outputs.base }}
+
+      - name: Mode
+        id: mode
+        run: |
+          if [ "${{ steps.ib.outputs.cache-hit }}" = true ] && ls ib/*imagebuilder*.tar.zst >/dev/null 2>&1; then m=fast; else m=full; fi
+          echo "fast=$([ $m = fast ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "### Build path: $m" >> "$GITHUB_STEP_SUMMARY"
+          # The image says which release it is (the OpenWrt revision string
+          # stays that of the full build on the fast path). The router's
+          # self-update compares "built" with the latest release's.
+          mkdir -p files/etc
+          printf 'tag=travel-%s\nbuilt=%s\npath=%s\nrepo=%s\n' "${{ steps.plan.outputs.stamp }}" \
+            "$(date -u +%s)" "$m" "$GITHUB_REPOSITORY" > files/etc/travel-release
+          cat files/etc/travel-release
+
       - name: Free disk space
+        if: steps.mode.outputs.fast != 'true'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
           sudo docker image prune -af >/dev/null || true
           df -h /
 
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.ref || github.sha }}
-
       - name: Kernel patches apply
+        if: steps.mode.outputs.fast != 'true'
         run: scripts/travel/check-kernel-patches.sh
 
       - name: Install build dependencies
@@ -60,26 +110,42 @@ jobs:
             python3-setuptools python3-dev rsync swig unzip zlib1g-dev file wget zstd libelf-dev
 
       - name: Cache downloads
+        if: steps.mode.outputs.fast != 'true'
         uses: actions/cache@v4
         with:
           path: dl-cache
           key: dl-${{ hashFiles('include/kernel-*', 'target/linux/generic/kernel-*', 'feeds.conf.default') }}
           restore-keys: dl-
 
+      - name: Compiler cache
+        if: steps.mode.outputs.fast != 'true'
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-${{ steps.plan.outputs.base }}
+          restore-keys: ccache-
+
       - name: Restore download cache
+        if: steps.mode.outputs.fast != 'true'
         run: |
           mkdir -p dl-cache
           cp -n dl-cache/* dl/ 2>/dev/null || true
 
       - name: Feeds
+        if: steps.mode.outputs.fast != 'true'
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
       - name: Configure
+        if: steps.mode.outputs.fast != 'true'
         run: |
           cat configs/be3600-extra.config travel/travel.config > .config
+          # CI only: compiler cache, and an ImageBuilder that carries every
+          # built package so the fast path needs no package feed
+          printf '%s\n' CONFIG_DEVEL=y CONFIG_CCACHE=y CONFIG_IB=y CONFIG_IB_STANDALONE=y >> .config
           make defconfig
+          grep -q '^CONFIG_CCACHE=y' .config || echo "::warning::CONFIG_CCACHE did not survive defconfig; full builds will not reuse compiler output"
           # every package asked for in travel.config must have survived defconfig
           missing=0
           for p in $(sed -n 's/^CONFIG_PACKAGE_\(.*\)=y$/\1/p' travel/travel.config); do
@@ -92,15 +158,58 @@ jobs:
           exit $missing
 
       - name: Download sources
+        if: steps.mode.outputs.fast != 'true'
         run: make download -j8 || make download -j1 V=s
 
       - name: Build
+        if: steps.mode.outputs.fast != 'true'
         run: |
           make -j$(nproc) EXTRA_IMAGE_NAME=travel \
             || make -j1 V=s EXTRA_IMAGE_NAME=travel
+          echo "BIN=bin/targets/qualcommbe/ipq53xx" >> "$GITHUB_ENV"
+          # keep the compiler cache under what a repository may store
+          [ -x staging_dir/host/bin/ccache ] && CCACHE_DIR=.ccache staging_dir/host/bin/ccache -M 2G -s | tail -5 || true
+
+      - name: Keep the ImageBuilder for fast builds
+        if: steps.mode.outputs.fast != 'true'
+        run: |
+          rm -rf ib && mkdir ib
+          cp bin/targets/qualcommbe/ipq53xx/*imagebuilder*.tar.zst ib/
+          cp bin/targets/qualcommbe/ipq53xx/*travel*.manifest ib/packages.manifest
+          ls -la ib
+
+      - name: Save the ImageBuilder
+        if: steps.mode.outputs.fast != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ib
+          key: ib-${{ steps.plan.outputs.base }}${{ inputs.full && format('-{0}', github.run_id) || '' }}
+
+      - name: Repack with the cached ImageBuilder
+        if: steps.mode.outputs.fast == 'true'
+        run: |
+          mkdir ibx && tar -C ibx --strip-components=1 -xf ib/*imagebuilder*.tar.zst
+          pkgs=$(cut -d' ' -f1 ib/packages.manifest | tr '\n' ' ')
+          # The ImageBuilder adds the target's and the board's default
+          # packages on its own. Those the full build did not use (our config
+          # swaps some, e.g. the wpad flavour) are named with a leading minus.
+          defaults=$(make -C ibx --no-print-directory info 2>/dev/null \
+            | sed -n 's/^Default Packages: //p; /^glinet_gl-be3600:/,/^$/ s/^ *Packages: //p')
+          for d in $defaults; do
+            case "$d" in -*) continue ;; esac
+            grep -q "^$d " ib/packages.manifest || pkgs="$pkgs -$d"
+          done
+          echo "left out: $(echo "$pkgs" | tr ' ' '\n' | grep '^-' | tr '\n' ' ')"
+          make -C ibx image PROFILE=glinet_gl-be3600 EXTRA_IMAGE_NAME=travel \
+            FILES="$GITHUB_WORKSPACE/files" PACKAGES="$pkgs"
+          echo "BIN=ibx/bin/targets/qualcommbe/ipq53xx" >> "$GITHUB_ENV"
+          # same packages, same versions as the full build, or no image
+          if ! diff <(sort ib/packages.manifest) <(sort ibx/bin/targets/qualcommbe/ipq53xx/*travel*.manifest); then
+            echo "::error::fast image's packages differ from the full build's; run the workflow by hand with 'full' ticked"; exit 1
+          fi
 
       - name: Save download cache
-        if: always()
+        if: always() && steps.mode.outputs.fast != 'true'
         run: |
           find dl -maxdepth 1 -type f -size -200M -exec cp -n {} dl-cache/ \; 2>/dev/null || true
 
@@ -108,14 +217,16 @@ jobs:
         id: collect
         run: |
           mkdir out
-          cp bin/targets/qualcommbe/ipq53xx/*travel*glinet_gl-be3600*factory.bin out/
-          cp bin/targets/qualcommbe/ipq53xx/*travel*glinet_gl-be3600*sysupgrade.bin out/
-          cp bin/targets/qualcommbe/ipq53xx/*.manifest out/
-          cp bin/targets/qualcommbe/ipq53xx/version.buildinfo out/ 2>/dev/null || true
+          cp $BIN/*travel*glinet_gl-be3600*factory.bin out/
+          cp $BIN/*travel*glinet_gl-be3600*sysupgrade.bin out/
+          cp $BIN/*travel*.manifest out/
+          cp $BIN/version.buildinfo out/ 2>/dev/null || true
+          cp files/etc/travel-release out/travel-release.txt
           (cd out && sha256sum * > sha256sums.txt && cat sha256sums.txt)
+          for u in staging_dir/host/bin/usign ibx/staging_dir/host/bin/usign; do [ -x "$u" ] && echo "USIGN=$PWD/$u" >> "$GITHUB_ENV"; done; true
           {
             echo "kernel=$(sed -n 's/^LINUX_VERSION-6.18 = //p' target/linux/generic/kernel-6.18)"
-            echo "stamp=$(date -u +%Y.%m.%d)-$(git rev-parse --short HEAD)"
+            echo "stamp=${{ steps.plan.outputs.stamp }}"
           } >> "$GITHUB_OUTPUT"
           {
             echo "### Image"
@@ -127,18 +238,49 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # The router only installs a release whose sha256sums.txt carries this
+      # signature (public half: files/etc/travel/update.pub). PR runs get no
+      # secrets, so only branch, manual and sync builds are signed.
+      - name: Sign
+        if: github.event_name != 'pull_request'
+        env:
+          TRAVEL_SIGN_KEY: ${{ secrets.TRAVEL_SIGN_KEY }}
+        run: |
+          if [ -z "$TRAVEL_SIGN_KEY" ]; then echo "::warning::TRAVEL_SIGN_KEY is not set: this build is unsigned and routers will not self-install it"; exit 0; fi
+          [ -x "$USIGN" ] || { echo "::error::usign was not built"; exit 1; }
+          k="$RUNNER_TEMP/sign.key"; (umask 077; printf '%s\n' "$TRAVEL_SIGN_KEY" > "$k")
+          trap 'rm -f "$k"' EXIT
+          "$USIGN" -S -m out/sha256sums.txt -s "$k" -x out/sha256sums.txt.sig
+          "$USIGN" -V -m out/sha256sums.txt -p files/etc/travel/update.pub -x out/sha256sums.txt.sig
+
       - uses: actions/upload-artifact@v4
         with:
           name: travel-image
           path: out/
           retention-days: 30
 
+      # Every build of the default branch is published under Releases, so the
+      # image to flash is one click from the repo page. PR and sync builds
+      # stay artifacts only (untested code should not look like a release).
       - name: Release
-        if: inputs.release
+        if: inputs.release || (github.event_name == 'push' && github.ref == 'refs/heads/gl-be3600')
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: travel-${{ steps.collect.outputs.stamp }}
+          KERNEL: ${{ steps.collect.outputs.kernel }}
         run: |
-          gh release create "travel-${{ steps.collect.outputs.stamp }}" out/* \
-            --repo "$GITHUB_REPOSITORY" --target "$(git rev-parse HEAD)" \
-            --title "Travel image ${{ steps.collect.outputs.stamp }}" \
-            --notes "Kernel 6.18${{ steps.collect.outputs.kernel }}. Flash the sysupgrade image from OpenWrt, the factory image from U-Boot recovery. See travel/README.md."
+          {
+            echo "Kernel 6.18$KERNEL, commit $(git rev-parse --short HEAD)."
+            echo
+            echo "- Already on this firmware: flash the **sysupgrade** image (LuCI > System > Backup / Flash Firmware, keep settings)."
+            echo "- From U-Boot recovery or GL firmware: use the **factory** image. See travel/README.md."
+            echo
+            echo '```'; cat out/sha256sums.txt; echo '```'
+          } > notes.md
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md --latest
+          else
+            gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" --target "$(git rev-parse HEAD)" \
+              --title "Travel image ${TAG#travel-}" --notes-file notes.md --latest
+          fi
