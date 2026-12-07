@@ -440,7 +440,7 @@ static void draw_status(struct app *a, int64_t now)
 		tc = &C_RED;
 		cap = "HOME ROUTES";
 		word = "PAUSED";
-		note = "Clashes with your home LAN";
+		note = "Same addresses as home";
 	} else if (!a->st.tunnel[0]) {
 		tc = &C_CARD_HI;
 		cap = "";
