@@ -1,5 +1,8 @@
 # Travel-router build of the GL-BE3600 port
 
+Full list of every customization, with code links and notes for porting to
+another GL.iNet model: [CUSTOMIZATIONS.md](CUSTOMIZATIONS.md).
+
 This fork adds three things to fivefold3's OpenWrt port for the Slate 7:
 
 1. **A travel image**: the port's extended config plus `travel/travel.config`
