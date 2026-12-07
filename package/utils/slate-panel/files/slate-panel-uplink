@@ -57,7 +57,7 @@ scan() {
 			while ((getline l < ownf) > 0) own[l] = 1
 		}
 		{
-			p = index($0, "|"); sig = substr($0, 1, p - 1); r = substr($0, p + 1)
+			p = index($0, "|"); sig = substr($0, 1, p - 1) + 0; r = substr($0, p + 1)
 			p = index(r, "|"); flag = substr(r, 1, p - 1); r = substr(r, p + 1)
 			p = index(r, "|"); radio = substr(r, 1, p - 1); ssid = substr(r, p + 1)
 			if (ssid in seen || ssid in own) next
