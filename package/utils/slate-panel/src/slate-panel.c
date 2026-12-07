@@ -465,7 +465,14 @@ static void draw_uplink(struct app *a, int64_t now)
 	int pages = (a->nnet + ROWS - 1) / ROWS;
 
 	if (a->msg && now < a->msg_until) {
-		text_centered(&pf_body, 0, SIDE_X, 43, a->msg, &C_AMBER);
+		/* two lines, split at the newline */
+		const char *nl = strchr(a->msg, '\n');
+		char l1[48];
+
+		snprintf(l1, sizeof(l1), "%.*s", nl ? (int)(nl - a->msg) : 47, a->msg);
+		text_centered(&pf_body, 0, SIDE_X, nl ? 32 : 43, l1, &C_TEXT);
+		if (nl)
+			text_centered(&pf_small, 0, SIDE_X, 54, nl + 1, &C_AMBER);
 	} else if (a->scan_pid > 0) {
 		text_centered(&pf_body, 0, SIDE_X, 43, "Looking for networks...", &C_DIM);
 	} else if (!a->nnet) {
@@ -666,7 +673,7 @@ static void tap(struct app *a, int x, int y, int64_t now)
 			if (i >= a->nnet)
 				break;
 			if (!strcmp(a->nets[i].flag, "locked")) {
-				a->msg = "Add its password in the web page";
+				a->msg = "This one needs a password\nJoin it from the web page instead";
 				a->msg_until = now + 3500;
 				break;
 			}
@@ -897,6 +904,10 @@ static int render_test(const char *prefix)
 	memcpy(a.nets, demo, sizeof(demo));
 	a.nnet = 4;
 	draw(&a, 0); write_ppm(prefix, "uplink");
+	a.msg = "This one needs a password\nJoin it from the web page instead";
+	a.msg_until = 1;
+	draw(&a, 0); write_ppm(prefix, "uplink-msg");
+	a.msg = NULL;
 	a.screen = S_QR;
 	snprintf(a.qr_ssid, sizeof(a.qr_ssid), "TravelAndChill");
 	a.qr_ok = qr_encode(&a.qr, "WIFI:T:WPA;S:TravelAndChill;P:example-passphrase-123;;", -1) == 0;
