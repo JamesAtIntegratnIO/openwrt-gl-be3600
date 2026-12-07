@@ -20,6 +20,7 @@ body {
 }
 button, input { font: inherit; color: inherit; }
 button { cursor: pointer; border: 0; border-radius: 10px; padding: 10px 16px; background: var(--line); }
+button { white-space: nowrap; }
 button:hover { filter: brightness(1.15); }
 button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 button.primary { background: var(--blue); color: var(--ink); font-weight: 600; }
@@ -32,7 +33,9 @@ input[type=text], input[type=password] {
 }
 label { display: block; color: var(--dim); font-size: 13px; margin: 12px 0 6px; }
 a { color: var(--blue); }
-h1 { font-size: 22px; margin: 0 0 16px; }
+h1 { font-size: 24px; margin: 0; letter-spacing: -.01em; }
+.head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; min-height: 34px; }
+select { font: inherit; color: inherit; width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); }
 h2 { font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); font-weight: 600; margin: 0 0 12px; }
 .hidden { display: none !important; }
 
@@ -58,9 +61,33 @@ main { padding: 28px; max-width: 880px; width: 100%; }
 	nav button { flex: 1; flex-direction: column; gap: 3px; font-size: 11px; padding: 6px 0; justify-content: center; }
 	nav button.on { background: transparent; color: var(--blue); }
 	main { padding: 18px 14px 96px; }
+	#tun-pill { display: none; }
+	.qrrow { flex-direction: column; align-items: center !important; text-align: center; }
+	.qrrow .name { white-space: normal; word-break: break-word; }
 }
 
-.card { background: var(--card); border-radius: var(--r); padding: 18px; margin-bottom: 14px; }
+.card { background: var(--card); border-radius: var(--r); padding: 18px; margin-bottom: 14px; border: 1px solid rgba(255,255,255,.04); }
+.ico { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; flex: none; background: var(--line); color: var(--dim); }
+.ico svg { width: 21px; height: 21px; }
+.ico.green { background: rgba(64,196,112,.14); color: var(--green); }
+.ico.amber { background: rgba(242,166,60,.14); color: var(--amber); }
+.ico.red { background: rgba(236,82,82,.14); color: var(--red); }
+.ico.blue { background: rgba(96,165,255,.14); color: var(--blue); }
+.hero { padding: 22px 18px 8px; background: linear-gradient(160deg, rgba(64,196,112,.10), transparent 55%), var(--card); }
+.hero.amber { background: linear-gradient(160deg, rgba(242,166,60,.12), transparent 55%), var(--card); }
+.hero.red { background: linear-gradient(160deg, rgba(236,82,82,.12), transparent 55%), var(--card); }
+.hero .big { font-size: 21px; font-weight: 700; letter-spacing: -.01em; }
+.hero .why { color: var(--dim); margin-top: 4px; }
+.hero .why a { font-weight: 600; }
+.foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+.pwwrap { position: relative; }
+.pwwrap input { padding-right: 64px; }
+.pwwrap button { position: absolute; right: 4px; top: 4px; bottom: 4px; padding: 0 10px; background: transparent; color: var(--dim); font-size: 13px; }
+.spin { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--dim); border-top-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -2px; margin-right: 8px; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } .switch::after { transition: none; } }
+section { animation: fade .18s ease-out; }
+@keyframes fade { from { opacity: 0; transform: translateY(4px); } }
 .row { display: flex; align-items: center; gap: 12px; }
 .row + .row { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
 .grow { flex: 1; min-width: 0; }
@@ -71,11 +98,14 @@ main { padding: 28px; max-width: 880px; width: 100%; }
 .pill.amber { background: rgba(242,166,60,.16); color: var(--amber); }
 .pill.red { background: rgba(236,82,82,.16); color: var(--red); }
 .pill.blue { background: rgba(96,165,255,.16); color: var(--blue); }
+.notice a { color: inherit; font-weight: 600; }
+body[data-tab=internet] #clash { display: none; }
+a > button { color: var(--text); }
 .notice { border-radius: 10px; padding: 11px 13px; font-size: 14px; margin-bottom: 14px; background: rgba(236,82,82,.13); color: #ffb4b4; }
 .notice.amber { background: rgba(242,166,60,.13); color: #ffd9a0; }
 
 /* the path from the internet to your devices */
-.path { display: flex; align-items: center; justify-content: space-between; text-align: center; padding: 22px 12px; }
+.path { display: flex; align-items: center; justify-content: space-between; text-align: center; padding: 22px 0 10px; }
 .path .node { flex: none; width: 96px; }
 .path .dot { width: 54px; height: 54px; border-radius: 50%; margin: 0 auto 8px; display: grid; place-items: center; background: var(--line); color: var(--dim); }
 .path .dot svg { width: 26px; height: 26px; }
@@ -110,7 +140,7 @@ dialog .actions { display: flex; gap: 10px; justify-content: flex-end; margin-to
 
 #login { min-height: 100%; display: grid; place-items: center; padding: 20px; }
 #login form { width: min(100%, 340px); }
-#toast { position: fixed; left: 50%; bottom: 90px; transform: translateX(-50%); background: var(--text); color: var(--ink); padding: 10px 16px; border-radius: 10px; z-index: 20; max-width: 90vw; }
+#toast { box-shadow: 0 6px 24px rgba(0,0,0,.45); font-weight: 500; position: fixed; left: 50%; bottom: 90px; transform: translateX(-50%); background: var(--text); color: var(--ink); padding: 10px 16px; border-radius: 10px; z-index: 20; max-width: 90vw; }
 </style>
 </head>
 <body>
@@ -132,7 +162,7 @@ dialog .actions { display: flex; gap: 10px; justify-content: flex-end; margin-to
 		<button data-tab="internet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.2 3 14.800 0 18M12 3c-3 3.2-3 14.800 0 18"/></svg>Internet</button>
 		<button data-tab="wireless"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 9.500a13 13 0 0 1 18 0M6.200 13a8.500 8.500 0 0 1 11.600 0M9.400 16.400a4 4 0 0 1 5.200 0"/><circle cx="12" cy="19.500" r=".8" fill="currentColor"/></svg>Wireless</button>
 		<button data-tab="clients"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="13" height="10" rx="1.500"/><path d="M1.500 18.500h16"/><rect x="17.500" y="9" width="5" height="10" rx="1"/></svg>Clients</button>
-		<button data-tab="vpn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.500-3.300 7.800-8 9-4.700-1.200-8-4.500-8-9V6z"/><path d="M9 12l2.200 2.200L15.200 10" stroke-linecap="round"/></svg>VPN</button>
+		<button data-tab="vpn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.500-3.300 7.800-8 9-4.700-1.200-8-4.500-8-9V6z"/><path d="M9 12l2.200 2.200L15.200 10" stroke-linecap="round"/></svg>Security</button>
 		<button data-tab="system"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 12h3M11 12h9M4 17h12M20 17h0"/><circle cx="16" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="18" cy="17" r="2"/></svg>System</button>
 		<div class="spacer"></div>
 		<a class="adv" href="/cgi-bin/luci/">Advanced (LuCI) &rarr;</a>
@@ -143,38 +173,38 @@ dialog .actions { display: flex; gap: 10px; justify-content: flex-end; margin-to
 		<div id="clash" class="notice hidden"></div>
 
 		<section data-tab="internet">
-			<h1>Internet</h1>
-			<div class="card path" aria-label="Connection path">
+			<div class="head"><h1>Internet</h1><span class="pill" id="top-pill"></span></div>
+			<div class="card hero" id="hero">
+				<div class="big" id="hero-big"></div>
+				<div class="why" id="hero-why"></div>
+				<div class="path" aria-label="Connection path">
 				<div class="node"><div class="dot" id="p-net"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.2 3 14.800 0 18M12 3c-3 3.2-3 14.800 0 18"/></svg></div><div class="cap" id="p-net-cap">Internet</div></div>
 				<div class="link" id="p-l1"></div>
 				<div class="node"><div class="dot ok"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="13" width="18" height="6" rx="2"/><path d="M7 16h0M11 16h0M17 13V7"/></svg></div><div class="cap" id="p-tun-cap">Router</div></div>
 				<div class="link ok"></div>
 				<div class="node"><div class="dot ok"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="13" height="10" rx="1.500"/><path d="M1.500 18.500h16"/><rect x="17.500" y="9" width="5" height="10" rx="1"/></svg></div><div class="cap" id="p-cli-cap">0 devices</div></div>
+				</div>
 			</div>
 
 			<div class="card">
-				<h2>Ethernet</h2>
-				<div class="row"><div class="grow"><div class="name" id="eth-name">Cable in the WAN port</div><div class="sub" id="eth-sub"></div></div><span class="pill" id="eth-pill"></span></div>
-			</div>
-
-			<div class="card">
-				<h2>Repeater</h2>
-				<div class="row"><div class="grow"><div class="name" id="rep-name"></div><div class="sub" id="rep-sub"></div></div><span id="rep-bars"></span><button id="scan">Scan</button></div>
+				<h2>Wi-Fi from the hotel or a hotspot</h2>
+				<div class="row"><div class="ico" id="rep-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 9.500a13 13 0 0 1 18 0M6.200 13a8.500 8.500 0 0 1 11.600 0M9.400 16.400a4 4 0 0 1 5.200 0"/><circle cx="12" cy="19.500" r=".8" fill="currentColor"/></svg></div><div class="grow"><div class="name" id="rep-name"></div><div class="sub" id="rep-sub"></div></div><span id="rep-bars"></span><button id="scan">Scan</button></div>
 				<div id="nets"></div>
-				<div id="saved" class="hidden" style="margin-top:16px"><h2>Saved networks</h2><div id="savedlist"></div></div>
+				<div id="saved" class="hidden" style="margin-top:18px"><h2>Saved networks</h2><div id="savedlist"></div></div>
 			</div>
 
 			<div class="card">
-				<h2>Tethering</h2>
-				<div class="row"><div class="grow"><div class="name" id="tet-name">Phone by USB</div><div class="sub">Plug a phone into the USB port and turn on its USB tethering.</div></div><span class="pill" id="tet-pill">Not connected</span></div>
+				<h2>Other ways online</h2>
+				<div class="row"><div class="ico" id="eth-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M5 4h14v9h-3v3H8v-3H5z"/><path d="M9 4v3M12 4v3M15 4v3M12 16v4" stroke-linecap="round"/></svg></div><div class="grow"><div class="name" id="eth-name">Cable in the WAN port</div><div class="sub" id="eth-sub"></div></div><span class="pill" id="eth-pill"></span></div>
+				<div class="row"><div class="ico" id="tet-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="7" y="2.500" width="10" height="19" rx="2.200"/><path d="M11 18.500h2" stroke-linecap="round"/></svg></div><div class="grow"><div class="name" id="tet-name">Phone by USB</div><div class="sub">Plug a phone into the USB port and turn on its USB tethering.</div></div><span class="pill" id="tet-pill">Not connected</span></div>
 			</div>
 		</section>
 
 		<section data-tab="wireless" class="hidden">
-			<h1>Wireless</h1>
+			<div class="head"><h1>Wireless</h1></div>
 			<div class="card">
 				<h2>Join code</h2>
-				<div class="row" style="flex-wrap:wrap">
+				<div class="row qrrow">
 					<div class="qr"><canvas id="qr" width="1" height="1" role="img" aria-label="QR code to join the Wi-Fi"></canvas></div>
 					<div class="grow"><div class="name" id="w-ssid" style="font-size:20px"></div><div class="sub">Point a phone camera at the code to join. The same code is on the router's side screen.</div></div>
 				</div>
@@ -187,35 +217,46 @@ dialog .actions { display: flex; gap: 10px; justify-content: flex-end; margin-to
 				<h2>Name and password</h2>
 				<label for="w-name">Network name</label>
 				<input id="w-name" type="text" maxlength="32" autocomplete="off">
-				<label for="w-key">New password (leave empty to keep the current one)</label>
-				<input id="w-key" type="password" minlength="8" maxlength="63" autocomplete="new-password">
+				<label for="w-key">New password, at least 12 characters (leave empty to keep the current one)</label>
+				<div class="pwwrap"><input id="w-key" type="password" minlength="12" maxlength="63" autocomplete="new-password"><button type="button" data-show="w-key">Show</button></div>
+				<label for="w-sec">Security</label>
+				<select id="w-sec">
+					<option value="mixed">WPA2 and WPA3: every device can join</option>
+					<option value="wpa3">WPA3 only: strongest, older devices cannot join</option>
+				</select>
 				<div class="sub" style="margin:10px 0 14px">Saving restarts Wi-Fi. Devices reconnect on their own unless the name or password changed.</div>
 				<button class="primary">Save</button>
 			</form>
 		</section>
 
 		<section data-tab="clients" class="hidden">
-			<h1>Clients</h1>
+			<div class="head"><h1>Clients</h1><span class="pill" id="cli-pill"></span></div>
 			<div class="card"><div id="devices"></div></div>
 		</section>
 
 		<section data-tab="vpn" class="hidden">
-			<h1>VPN</h1>
+			<div class="head"><h1>Security</h1><span class="pill" id="sec-pill"></span></div>
 			<div class="card">
+				<h2>Home</h2>
 				<div class="row">
+					<div class="ico" id="tun-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6h-6v6H5a1 1 0 0 1-1-1z"/></svg></div>
 					<div class="grow"><div class="name">Home tunnel</div><div class="sub" id="tun-sub"></div></div>
 					<span class="pill" id="tun-pill"></span>
 					<button class="switch" id="tun" role="switch" aria-checked="false" aria-label="Home tunnel"></button>
 				</div>
+				<div class="row"><div class="ico" id="ts-ico"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="5" r="2" opacity=".35"/><circle cx="12" cy="5" r="2" opacity=".35"/><circle cx="19" cy="5" r="2" opacity=".35"/><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/><circle cx="5" cy="19" r="2" opacity=".35"/><circle cx="12" cy="19" r="2"/><circle cx="19" cy="19" r="2" opacity=".35"/></svg></div><div class="grow"><div class="name" id="ts-name"></div><div class="sub">Tailscale carries the home tunnel. Devices here reach home addresses whenever it is connected, tunnel on or off.</div></div><span class="pill" id="ts-pill"></span></div>
 			</div>
 			<div class="card">
-				<h2>Tailscale</h2>
-				<div class="row"><div class="grow"><div class="name" id="ts-name"></div><div class="sub">Carries the home tunnel. Devices on this router reach home addresses whenever Tailscale is connected, with the tunnel on or off.</div></div><span class="pill" id="ts-pill"></span></div>
+				<h2>Protection on this network</h2>
+				<div class="row"><div class="ico" id="fw-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.500-3.300 7.800-8 9-4.700-1.200-8-4.500-8-9V6z"/></svg></div><div class="grow"><div class="name" id="fw-name"></div><div class="sub" id="fw-sub"></div></div><span class="pill" id="fw-pill"></span></div>
+				<div class="row"><div class="ico" id="ban-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M5.600 5.600l12.800 12.800"/></svg></div><div class="grow"><div class="name">Block known attackers</div><div class="sub" id="ban-sub"></div></div><button class="switch" id="ban" role="switch" aria-checked="false" aria-label="Block known attackers"></button></div>
+				<div class="row"><div class="ico" id="adb-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 5h16M7 12h10M10 19h4"/></svg></div><div class="grow"><div class="name">Block ads and trackers</div><div class="sub" id="adb-sub"></div></div><button class="switch" id="adb" role="switch" aria-checked="false" aria-label="Block ads and trackers"></button></div>
+				<div class="foot"><div class="sub" id="lists-sub"></div><button id="lists-go">Update now</button></div>
 			</div>
 		</section>
 
 		<section data-tab="system" class="hidden">
-			<h1>System</h1>
+			<div class="head"><h1>System</h1></div>
 			<div class="card stats">
 				<div class="stat"><span class="sub">Uptime</span><b id="s-up"></b></div>
 				<div class="stat"><span class="sub">Memory free</span><b id="s-mem"></b></div>
@@ -228,11 +269,12 @@ dialog .actions { display: flex; gap: 10px; justify-content: flex-end; margin-to
 				<label for="s-bri">Brightness</label>
 				<input id="s-bri" type="range" min="1" max="11" step="1">
 				<label for="s-pin">New PIN, 4 to 8 digits (leave empty to keep the current one)</label>
-				<input id="s-pin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" autocomplete="off">
+				<div class="pwwrap"><input id="s-pin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" autocomplete="off"><button type="button" data-show="s-pin">Show</button></div>
 				<div style="margin-top:14px"><button class="primary">Save</button></div>
 			</form>
 			<div class="card">
 				<div class="row"><div class="grow"><div class="name">Advanced settings</div><div class="sub">The full OpenWrt admin (LuCI): firewall, DHCP, packages, backups.</div></div><a href="/cgi-bin/luci/"><button type="button">Open</button></a></div>
+				<div class="row"><div class="grow"><div class="name">Sign out</div><div class="sub">Of this page on this device.</div></div><button type="button" id="signout2">Sign out</button></div>
 				<div class="row"><div class="grow"><div class="name">Restart the router</div><div class="sub">Takes about a minute.</div></div><button class="danger" id="reboot">Restart</button></div>
 			</div>
 		</section>
@@ -242,14 +284,21 @@ dialog .actions { display: flex; gap: 10px; justify-content: flex-end; margin-to
 <dialog id="joindlg">
 	<form method="dialog" id="joinform">
 		<h1 id="j-ssid" style="font-size:18px;word-break:break-word"></h1>
-		<div id="j-keywrap"><label for="j-key">Wi-Fi password</label><input id="j-key" type="password" minlength="8" maxlength="63" autocomplete="off"></div>
+		<div id="j-keywrap"><label for="j-key">Wi-Fi password</label><div class="pwwrap"><input id="j-key" type="password" minlength="8" maxlength="63" autocomplete="off"><button type="button" data-show="j-key">Show</button></div></div>
 		<details style="margin-top:12px"><summary class="sub">Hotel limits devices or already knows your phone?</summary>
 			<label for="j-mac">Present this hardware address (optional)</label>
 			<input id="j-mac" type="text" placeholder="aa:bb:cc:dd:ee:ff" pattern="([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}" autocomplete="off" autocapitalize="off">
-			<div class="sub" style="margin-top:6px">The router appears to this network as that device. Use the Wi-Fi address of a phone that has already signed in, and take that phone off the hotel Wi-Fi.</div>
+			<div class="sub" style="margin-top:6px">The router appears to this network as that device. Use the Wi-Fi address of a phone that has already signed in, and take that phone off the hotel Wi-Fi. Left empty, the router shows each network its own private address.</div>
 		</details>
 		<div class="sub" id="j-note" style="margin-top:10px"></div>
 		<div class="actions"><button type="button" id="j-cancel">Cancel</button><button class="primary" id="j-go">Join</button></div>
+	</form>
+</dialog>
+<dialog id="askdlg">
+	<form method="dialog">
+		<h1 id="ask-title" style="font-size:18px"></h1>
+		<div class="sub" id="ask-text" style="margin-top:8px"></div>
+		<div class="actions"><button value="no">Cancel</button><button class="primary" id="ask-yes" value="yes">OK</button></div>
 	</form>
 </dialog>
 <div id="toast" class="hidden" role="status"></div>
@@ -282,7 +331,27 @@ function toast(msg) {
 	clearTimeout(toast.t);
 	toast.t = setTimeout(() => $("toast").classList.add("hidden"), 4000);
 }
-function pill(node, text, tone) { node.textContent = text; node.className = "pill " + (tone || ""); }
+function pill(node, text, tone) { node.textContent = text; node.className = "pill " + (tone || "") + (text ? "" : " hidden"); }
+function ico(id, tone) { $(id).className = "ico " + (tone || ""); }
+function ask(title, text, yes) {
+	return new Promise((done) => {
+		const d = $("askdlg");
+		$("ask-title").textContent = title; $("ask-text").textContent = text; $("ask-yes").textContent = yes || "OK";
+		d.returnValue = "no";
+		d.addEventListener("close", () => done(d.returnValue === "yes"), { once: true });
+		d.showModal();
+	});
+}
+function ago(then, now) {
+	if (!then) return "never";
+	const s = Math.max(0, now - then);
+	return s < 3600 ? "less than an hour ago" : s < 86400 ? Math.floor(s / 3600) + " h ago" : Math.floor(s / 86400) + " d ago";
+}
+function num(n) { return Number(n || 0).toLocaleString("en-US"); }
+document.querySelectorAll("[data-show]").forEach((b) => b.addEventListener("click", () => {
+	const i = $(b.dataset.show), show = i.type === "password";
+	i.type = show ? "text" : "password"; b.textContent = show ? "Hide" : "Show";
+}));
 
 /* --- talking to the router: ubus over rpcd, the same API LuCI uses ------ */
 async function ubus(object, method, args, tok) {
@@ -330,6 +399,7 @@ $("login").querySelector("form").addEventListener("submit", async (ev) => {
 	}
 });
 $("signout").addEventListener("click", (ev) => { ev.preventDefault(); showLogin(); });
+$("signout2").addEventListener("click", () => showLogin());
 
 /* --- tabs --------------------------------------------------------------- */
 function show(tab) {
@@ -338,6 +408,7 @@ function show(tab) {
 		b.classList.toggle("on", b.dataset.tab === tab);
 		if (b.dataset.tab === tab) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
 	});
+	document.body.dataset.tab = tab;	/* the Internet tab's headline already says what the notice says */
 	history.replaceState(null, "", "#" + tab + (DEMO ? "?demo" : ""));
 	if (tab === "wireless") loadQr();
 }
@@ -373,6 +444,22 @@ function render() {
 		clash.className = "notice amber";
 	} else clash.className = "notice hidden";
 
+	/* headline: one sentence that says where things stand */
+	const hero = { home: ["Online, through home", "Everything leaves by your home connection. This network only sees an encrypted tunnel.", "", "Protected", "green"],
+		off: ["Online", "Devices use this network's internet directly. Turn on the home tunnel under Security to hide what you do from it.", "", "Online", "green"],
+		direct: ["Online, going direct for now", "The home tunnel is on but home can't be reached from here. The router keeps retrying.", "amber", "Direct for now", "amber"],
+		paused: ["Online, home access paused", "This network uses the same addresses as home. It comes back by itself on another network.", "amber", "Home paused", "amber"],
+		signin: ["Sign in to this network", "", "amber", "Sign-in needed", "amber"],
+		down: ["No internet: the home tunnel is down", "It is switched on but not connected. Turn it off under Security to go direct.", "red", "Tunnel down", "red"] }[st.tunnel] || ["", "", "", "", ""];
+	if (!online) { hero[0] = "Not connected"; hero[1] = "Scan below to join a Wi-Fi network, or plug in a cable or a phone."; hero[2] = "red"; hero[3] = "Offline"; hero[4] = "red"; }
+	$("hero").className = "card hero " + hero[2];
+	$("hero-big").textContent = hero[0];
+	if (online && st.tunnel === "signin") $("hero-why").replaceChildren(
+		el("a", { href: /^https?:\/\//.test(st.portal_url || "") ? st.portal_url : "http://detectportal.firefox.com/", target: "_blank", rel: "noopener" }, "Open the sign-in page"),
+		". Do it once here and every device on " + (st.wifi_ssid || "this router") + " is online.");
+	else $("hero-why").textContent = hero[1];
+	pill($("top-pill"), hero[3], hero[4]);
+
 	/* path */
 	$("p-net").className = "dot " + (online && st.tunnel !== "down" && st.tunnel !== "signin" ? "ok" : "bad");
 	$("p-net-cap").textContent = online ? st.uplink : "No internet";
@@ -384,6 +471,9 @@ function render() {
 	const wan = st.wan || {};
 	$("eth-sub").textContent = wan.ip ? "Address " + wan.ip : "Nothing plugged in, or no address yet.";
 	pill($("eth-pill"), wan.ip ? (st.uplink === "Wired" ? "In use" : "Standby") : "Not connected", wan.ip ? "green" : "");
+	ico("eth-ico", wan.ip ? "green" : "");
+	ico("tet-ico", st.uplink === "Phone tether" ? "green" : "");
+	ico("rep-ico", wifiUp ? "green" : "");
 
 	/* repeater */
 	/* travelmate's station is "radio/ssid/bssid"; it counts once it says connected */
@@ -395,8 +485,8 @@ function render() {
 		else toast("Could not connect to " + joinWait.ssid + ". The router said: " + (st.travelmate || "nothing yet"));
 		joinWait = null;
 	}
-	$("rep-name").textContent = pending ? "Joining " + joinWait.ssid + "\u2026" :
-		wifiUp ? st.uplink : staSsid ? staSsid : "Not connected to a Wi-Fi network";
+	$("rep-name").replaceChildren(pending ? el("span", { class: "spin" }) : "", pending ? "Joining " + joinWait.ssid + "\u2026" :
+		wifiUp ? st.uplink : staSsid ? staSsid : "Not connected to a Wi-Fi network");
 	$("rep-sub").textContent = pending ? "Router says: " + (st.travelmate || "starting") + ". This can take a minute." :
 		wifiUp ? "Address " + ((st.repeater || {}).ip || "pending") :
 		staSsid ? "Connected as a standby" + ((st.repeater || {}).ip ? " (address " + st.repeater.ip + ")" : "") + ". The cable is in use while it is plugged in." :
@@ -404,16 +494,20 @@ function render() {
 	$("rep-bars").replaceChildren(wifiUp ? bars(st.bars) : "");
 	const sl = $("savedlist");
 	sl.replaceChildren();
-	(st.saved || []).forEach((ssid) => sl.append(el("div", { class: "row" },
-		el("div", { class: "grow name" }, ssid),
-		el("button", { onclick: () => askJoin({ ssid, radio: "", flag: "saved" }) }, "Join"),
-		el("button", { class: "ghost", onclick: () => forget(ssid) }, "Forget"))));
+	(st.saved || []).forEach((ssid) => {
+		const here = ssid === staSsid || (wifiUp && ssid === st.uplink);
+		sl.append(el("div", { class: "row" },
+			el("div", { class: "grow name" }, ssid),
+			here ? el("span", { class: "pill green" }, "Connected") : el("button", { onclick: () => askJoin({ ssid, radio: "", flag: "saved" }) }, "Join"),
+			el("button", { class: "ghost", onclick: () => forget(ssid) }, "Forget")));
+	});
 	$("saved").classList.toggle("hidden", !(st.saved || []).length);
 	pill($("tet-pill"), st.uplink === "Phone tether" ? "In use" : "Not connected", st.uplink === "Phone tether" ? "green" : "");
 
 	/* wireless */
 	$("w-ssid").textContent = st.wifi_ssid || "Wi-Fi is not set up";
 	if (document.activeElement !== $("w-name") && !$("w-name").dataset.dirty) $("w-name").value = st.wifi_ssid || "";
+	if (document.activeElement !== $("w-sec") && !$("w-sec").dataset.dirty) $("w-sec").value = st.wifi_security || "mixed";
 	const rd = $("radios");
 	rd.replaceChildren();
 	(st.radios || []).forEach((r) => {
@@ -427,6 +521,7 @@ function render() {
 	/* clients */
 	const dv = $("devices");
 	dv.replaceChildren();
+	pill($("cli-pill"), (st.devices || []).filter((d) => d.via).length + " on Wi-Fi now", "blue");
 	if (!(st.devices || []).length) dv.append(el("div", { class: "sub" }, "No devices have connected yet."));
 	(st.devices || []).forEach((d) => dv.append(el("div", { class: "row" },
 		el("div", { class: "grow" }, el("div", { class: "name" }, d.name && d.name !== "*" ? d.name : "Unnamed device"),
@@ -444,7 +539,28 @@ function render() {
 		"Off. Devices use this network's internet directly.";
 	pill($("tun-pill"), { home: "Protected", down: "Down", paused: "Paused", off: "Direct", signin: "Sign in", direct: "Direct for now" }[st.tunnel] || "",
 		{ home: "green", down: "red", paused: "amber", off: "", signin: "amber", direct: "amber" }[st.tunnel]);
+	ico("tun-ico", { home: "green", down: "red", paused: "amber", signin: "amber", direct: "amber" }[st.tunnel]);
+	pill($("sec-pill"), st.tunnel === "home" ? "Protected" : "", "green");
+	const pr = st.protect || {}, hidden = pr.wan_input === "DROP";
+	$("fw-name").textContent = hidden ? "Hidden from this network" : "Closed to this network";
+	$("fw-sub").textContent = hidden ? "The router answers nothing from the hotel side, not even a ping, and does not announce its name."
+		: "Nothing is open from the hotel side, but the router still answers that it exists.";
+	pill($("fw-pill"), hidden ? "On" : "Partly", hidden ? "green" : "amber"); ico("fw-ico", hidden ? "green" : "amber");
+	const busy = (x) => /process|running/i.test(x || "");
+	$("ban").setAttribute("aria-checked", String(!!pr.banip)); $("ban").disabled = !pr.banip_installed;
+	$("ban-sub").textContent = !pr.banip_installed ? "Not part of this firmware build yet." : !pr.banip ? "Off." :
+		busy(pr.banip_status) ? "Loading lists\u2026" : pr.banip_count ? num(pr.banip_count) + " addresses of attackers, botnets and malware hosts are dropped, in and out."
+		: "On. Lists load once the router is online.";
+	ico("ban-ico", pr.banip && pr.banip_count ? "green" : "");
+	$("adb").setAttribute("aria-checked", String(!!pr.adblock)); $("adb").disabled = !pr.adblock_installed;
+	$("adb-sub").textContent = !pr.adblock_installed ? "Not part of this firmware build yet." : !pr.adblock ? "Off." :
+		busy(pr.adblock_status) ? "Loading lists\u2026" : pr.adblock_count ? num(pr.adblock_count) + " ad, tracker and malware names get no answer, for every device here."
+		: "On. Lists load once the router is online.";
+	ico("adb-ico", pr.adblock && pr.adblock_count ? "green" : "");
+	$("lists-sub").replaceChildren(pr.updating ? el("span", { class: "spin" }) : "", pr.updating ? "Updating lists\u2026" : "Lists updated " + ago(pr.lists_updated, pr.now) + ". They refresh daily by themselves.");
+	$("lists-go").disabled = !!pr.updating || !(pr.banip_installed || pr.adblock_installed);
 	const ts = st.tailscale === "Running";
+	ico("ts-ico", ts ? "green" : "red");
 	$("ts-name").textContent = ts ? "Connected to your tailnet" : st.tailscale === "NeedsLogin" ? "Signed out" : "Not connected";
 	pill($("ts-pill"), ts ? "Connected" : "Offline", ts ? "green" : "red");
 
@@ -505,7 +621,7 @@ $("joinform").addEventListener("submit", async () => {
 	$("j-key").value = "";
 });
 async function forget(ssid) {
-	if (!confirm("Forget " + ssid + "?")) return;
+	if (!await ask("Forget " + ssid + "?", "The router stops joining it and drops its password.", "Forget")) return;
 	const r = await call("forget", { ssid });
 	toast(r.ok ? "Forgotten." : r.error);
 	refresh();
@@ -526,11 +642,30 @@ async function toggleRadio(radio) {
 	setTimeout(refresh, 6000);
 }
 $("w-name").addEventListener("input", () => { $("w-name").dataset.dirty = "1"; });
+$("w-sec").addEventListener("change", () => { $("w-sec").dataset.dirty = "1"; });
+for (const [id, key, label] of [["ban", "banip", "attacker blocking"], ["adb", "adblock", "ad blocking"]]) {
+	$(id).addEventListener("click", async () => {
+		const on = $(id).getAttribute("aria-checked") !== "true";
+		if (!on && !await ask("Turn off " + label + "?", "Every device behind the router loses this protection until you turn it back on.", "Turn off")) return;
+		$(id).setAttribute("aria-checked", String(on));
+		await call("protect_set", { [key]: on });
+		toast(on ? "Turning on " + label + "\u2026" : "Turned off " + label + ".");
+		setTimeout(refresh, 3000);
+	});
+}
+$("lists-go").addEventListener("click", async () => {
+	$("lists-go").disabled = true;
+	await call("lists_update");
+	toast("Updating the block lists. This takes a minute or two.");
+	setTimeout(refresh, 2000);
+});
 $("wifiform").addEventListener("submit", async (ev) => {
 	ev.preventDefault();
-	const r = await call("wifi_set", { ssid: $("w-name").value.trim(), key: $("w-key").value, off: offList("") });
+	const wpa3 = $("w-sec").value === "wpa3" && st.wifi_security !== "wpa3";
+	if (wpa3 && !await ask("Switch to WPA3 only?", "Devices that only know WPA2 (older phones, e-readers, some TV sticks) will no longer be able to join.", "Switch")) return;
+	const r = await call("wifi_set", { ssid: $("w-name").value.trim(), key: $("w-key").value, off: offList(""), security: $("w-sec").value });
 	toast(r.ok ? "Saved. Wi-Fi is restarting." : r.error);
-	if (r.ok) { $("w-key").value = ""; delete $("w-name").dataset.dirty; setTimeout(refresh, 6000); }
+	if (r.ok) { $("w-key").value = ""; delete $("w-name").dataset.dirty; delete $("w-sec").dataset.dirty; setTimeout(refresh, 6000); }
 });
 $("s-bri").addEventListener("input", () => { $("s-bri").dataset.dirty = "1"; });
 $("screenform").addEventListener("submit", async (ev) => {
@@ -540,7 +675,7 @@ $("screenform").addEventListener("submit", async (ev) => {
 	if (r.ok) { $("s-pin").value = ""; delete $("s-bri").dataset.dirty; }
 });
 $("reboot").addEventListener("click", async () => {
-	if (!confirm("Restart the router now? Everyone loses the connection for about a minute.")) return;
+	if (!await ask("Restart the router?", "Everyone loses the connection for about a minute.", "Restart")) return;
 	await call("reboot");
 	toast("Restarting…");
 });
@@ -559,7 +694,7 @@ async function loadQr() {
 /* --- demo data for previews (?demo), never used on the router ------------ */
 function demo(method) {
 	if (method === "status") return {
-		tunnel: location.search.includes("signin") ? "signin" : "home", mode: "on", uplink: "Marriott_Guest", bars: 3, clients: 3, tailscale: "Running", clash: "",
+		tunnel: (location.search.match(/t=(\w+)/) || [])[1] || "home", mode: "on", uplink: "Marriott_Guest", bars: 3, clients: 3, tailscale: "Running", clash: "",
 		hostname: "travelandchill", version: "OpenWrt SNAPSHOT (travel build)", uptime: 93784, load: "0.08",
 		mem_total: 901120, mem_free: 614400, temp: 49, brightness: 5, pin_set: true, wifi_ssid: "TravelAndChill",
 		wan: { ip: "", up: false }, repeater: { ip: "10.44.3.118" },
@@ -568,7 +703,9 @@ function demo(method) {
 		devices: [{ name: "pixel-9", ip: "192.168.111.141", mac: "02:00:00:00:00:01", via: "5g" },
 			{ name: "work-laptop", ip: "192.168.111.150", mac: "02:00:00:00:00:02", via: "5g" },
 			{ name: "kindle", ip: "192.168.111.162", mac: "02:00:00:00:00:03", via: "2g" }],
-		saved: ["Marriott_Guest", "Phone hotspot"],
+		saved: ["Marriott_Guest", "Phone hotspot"], wifi_security: "mixed",
+		protect: { banip: true, banip_installed: true, banip_status: "active", banip_count: 148213, adblock: true, adblock_installed: true,
+			adblock_status: "enabled", adblock_count: 412907, lists_updated: 1796600000, now: 1796611000, updating: false, wan_input: "DROP" },
 	};
 	if (method === "scan") return { networks: [
 		{ bars: 4, flag: "inuse", radio: "radio1", ssid: "Marriott_Guest" },
