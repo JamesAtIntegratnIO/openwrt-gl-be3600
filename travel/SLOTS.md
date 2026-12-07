@@ -161,20 +161,38 @@ after any sysupgrade. With `sysupgrade -n` the fallback comes up unconfigured.
 with factory settings. The boot script stays in the environment and is inert
 without `slot_try`.
 
-## Not yet proven on hardware
+## Proven on hardware (2026-12-07, build r0-6ceb170, same image in both slots)
 
-Nothing here has run on the router. Verified read-only on the unit: the
-environment geometry and CRC with the exact `fw_env.config` line, the
-`config@mi04.1-c2` FIT configuration, the mtdparts numbers and
-"Using nand device 0" in U-Boot's own boot path. Unproven:
+| Step | Result |
+|---|---|
+| Classic flash of the first slot-aware build | Back in 96 s, settings kept. All twelve boot-chain/factory partitions report flags `0x0`; `0:appsblenv`, `cfg`, `log`, `rootfs` stay `0x400`. Calibration and MACs load with `0:art` read-only |
+| `fwslot probe` + reboot | `probed=1`. U-Boot ran `slot_boot`, cleared the flag and `saveenv`'d an environment Linux reads with a good CRC. Normal boot unchanged |
+| sysupgrade, same image | Overlay shrunk to 1024 LEBs, slot B written, trial armed. U-Boot booted `kernel_alt` (`nand device 0`, `ubi read`, `bootm …#config@mi04.1-c2` all work). Health check passed, slot B committed |
+| Plain reboot | Slot B through stock `bootipq`, same command line as on trial |
+| `fwslot try` + reboot, then plain reboot | Slot A through the trial path, committed, then through `bootipq` |
+| Trial with a failing `/etc/fwslot.d` hook | 300 s of failed checks, reboot, back on slot A by itself; no volume renamed, flags cleared, `last=failed` |
 
-1. The U-Boot trial line (`nand device 0`, `${loadaddr}`, `bootm …#config`).
-   Each step is chained with `&&` in front of `bootipq`. A kernel that starts
-   and hangs before the watchdog driver loads needs a power cycle; the flag
-   was cleared and saved before the attempt, so that lands on the old slot.
-2. Kernel patch 2996 and the read-only partitions (first compiled in CI).
-3. Slot B's kernel finding its root through `ubi.block=0,4`.
-4. The preinit overlay rename and config restore into a slot overlay.
+U-Boot, MIBIB, BOOTCONFIG and ART still hash equal to the stock backup.
+
+Found on the way:
+
+- The first attempt at the slot-wise upgrade aborted after 2 s without
+  writing: the size check read `usable_eb_size` from the UBI device (it only
+  exists per volume) and divided by zero. Fixed; the geometry is validated
+  before the arithmetic. It failed before the first write, into the old slot.
+- The old firmware's sysupgrade leaves a 2-LEB `provisioning` volume (id 127).
+  The slot code ignores it.
+- U-Boot's first `saveenv` also stores its runtime variables (`machid`,
+  `fdt_high`, `ethaddr`, `stdin/stdout/stderr`, …). They are what U-Boot sets
+  on every boot anyway; `slot_env_sane` only insists on GL's stock values for
+  `bootargs`, `bootdelay`, `loadaddr`, `baudrate` and on `bootcmd`.
+- A trial boot is back on ssh in about 70 to 100 s; a failed one takes about
+  7.5 min in total before the old slot is up again.
+
+Not exercised: pulling the power during a trial boot (same code path as the
+failed-health reboot: the flag is already cleared), a kernel that hangs before
+the watchdog starts, and the reset-button recovery page with the new
+`bootcmd` in place.
 
 ## Undo
 
