@@ -183,6 +183,16 @@ jobs:
         run: |
           mkdir ibx && tar -C ibx --strip-components=1 -xf ib/*imagebuilder*.tar.zst
           pkgs=$(cut -d' ' -f1 ib/packages.manifest | tr '\n' ' ')
+          # The ImageBuilder adds the target's and the board's default
+          # packages on its own. Those the full build did not use (our config
+          # swaps some, e.g. the wpad flavour) are named with a leading minus.
+          defaults=$(make -C ibx --no-print-directory info 2>/dev/null \
+            | sed -n 's/^Default Packages: //p; /^glinet_gl-be3600:/,/^$/ s/^ *Packages: //p')
+          for d in $defaults; do
+            case "$d" in -*) continue ;; esac
+            grep -q "^$d " ib/packages.manifest || pkgs="$pkgs -$d"
+          done
+          echo "left out: $(echo "$pkgs" | tr ' ' '\n' | grep '^-' | tr '\n' ' ')"
           make -C ibx image PROFILE=glinet_gl-be3600 EXTRA_IMAGE_NAME=travel \
             FILES="$GITHUB_WORKSPACE/files" PACKAGES="$pkgs"
           echo "BIN=ibx/bin/targets/qualcommbe/ipq53xx" >> "$GITHUB_ENV"
