@@ -1,0 +1,58 @@
+#!/bin/sh
+# Is the Wi-Fi uplink behind a sign-in page? Writes /tmp/slate-panel.portal:
+#   state=none     no Wi-Fi uplink
+#   state=ok       internet works
+#   state=portal   something answers in place of the test page; url= is where
+#                  the sign-in page lives
+#   state=offline  associated, but nothing answers
+# Run by the home-tunnel guard every minute and when the uplink comes up.
+#
+# travelmate has a check of its own, but it follows the redirect, and a portal
+# with a self-signed https page then counts as "no internet". This one only
+# looks at the first answer.
+
+OUT=/tmp/slate-panel.portal
+TEST=http://detectportal.firefox.com/success.txt
+IFACE="$(uci -q get travelmate.global.trm_iface)"
+IFACE="${IFACE:-trm_wwan}"
+
+put() {
+	printf 'state=%s\nurl=%s\n' "$1" "$2" > "$OUT.$$" && mv "$OUT.$$" "$OUT"
+}
+
+st="$(ubus call network.interface."$IFACE" status 2>/dev/null)"
+dev="$(echo "$st" | jsonfilter -e '@.l3_device' 2>/dev/null)"
+if [ -z "$dev" ] || [ "$(echo "$st" | jsonfilter -e '@.up' 2>/dev/null)" != true ]; then
+	put none ""
+	exit 0
+fi
+
+body="/tmp/slate-panel.portal.body.$$"
+res="$(curl -s -m 8 --interface "$dev" -o "$body" -w '%{http_code}|%{redirect_url}' "$TEST" 2>/dev/null)"
+rc=$?
+code="${res%%|*}"
+url="${res#*|}"
+if [ "$rc" = 0 ] && [ "$code" = 200 ] && grep -q '^success' "$body" 2>/dev/null; then
+	put ok ""
+elif [ "$rc" = 0 ] && [ -n "$url" ] && [ "${url#http://detectportal.firefox.com}" = "$url" ]; then
+	# redirected somewhere else: that is the sign-in page
+	host="${url#*://}"; host="${host%%/*}"; host="${host%%:*}"
+	case "$host" in
+	''|*[!0-9.]*)
+		# a name, which may resolve to a private address: let dnsmasq answer it
+		if [ -n "$host" ] && ! uci -q get dhcp.@dnsmasq[0].rebind_domain | grep -qwF "$host"; then
+			uci add_list dhcp.@dnsmasq[0].rebind_domain="$host"
+			uci commit dhcp
+			/etc/init.d/dnsmasq reload
+		fi
+		;;
+	esac
+	put portal "$url"
+elif [ "$rc" = 0 ] && [ "$code" = 200 ]; then
+	put portal "$TEST"	# the portal answered in place of the test page
+elif [ "$rc" = 6 ]; then
+	put portal "$TEST"	# names don't resolve until you sign in
+else
+	put offline ""
+fi
+rm -f "$body"

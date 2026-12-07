@@ -365,7 +365,7 @@ function render() {
 		clash.className = "notice";
 	} else if (st.tunnel === "signin") {
 		clash.replaceChildren("This network wants you to sign in before the internet works. ",
-			el("a", { href: "http://detectportal.firefox.com/", target: "_blank", rel: "noopener" }, "Open the sign-in page"),
+			el("a", { href: /^https?:\/\//.test(st.portal_url || "") ? st.portal_url : "http://detectportal.firefox.com/", target: "_blank", rel: "noopener" }, "Open the sign-in page"),
 			". Sign in once here and every device on " + (st.wifi_ssid || "this router") + " is online. The home tunnel waits until you're through.");
 		clash.className = "notice amber";
 	} else if (st.tunnel === "direct") {

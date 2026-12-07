@@ -13,7 +13,7 @@ status() {
 	json_init
 	while IFS='=' read -r k v; do
 		case "$k" in
-		tunnel|uplink|mode) json_add_string "$k" "$v" ;;
+		tunnel|uplink|mode|portal_url) json_add_string "$k" "$v" ;;
 		bars|clients) json_add_int "$k" "$v" ;;
 		esac
 	done <<-EOT

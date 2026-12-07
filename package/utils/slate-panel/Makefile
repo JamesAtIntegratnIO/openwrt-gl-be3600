@@ -47,6 +47,7 @@ define Package/slate-panel/install
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/slate-panel $(1)/usr/bin/
 	$(INSTALL_BIN) ./files/slate-panel-status $(1)/usr/libexec/
 	$(INSTALL_BIN) ./files/slate-panel-uplink $(1)/usr/libexec/
+	$(INSTALL_BIN) ./files/slate-panel-portal $(1)/usr/libexec/
 	$(INSTALL_BIN) ./files/slate-panel.init $(1)/etc/init.d/slate-panel
 	$(INSTALL_CONF) ./files/slate-panel.config $(1)/etc/config/slate-panel
 endef
