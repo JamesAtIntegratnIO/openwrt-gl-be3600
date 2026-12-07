@@ -1,31 +1,55 @@
 #!/bin/sh
-# home-tunnel: the "one tap" switch for TravelAndChill.
+# home-tunnel: the "one tap" switch for the travel router.
 #   on      all traffic exits at home through the Tailscale exit node,
-#           DNS goes to the UDM (192.168.0.1) so *.integratn.tech resolves
+#           DNS goes to HOME_DNS (your home resolver) through the tunnel
 #   off     "portal mode": internet straight out the hotel uplink, uplink DNS,
 #           home subnets still reachable through Tailscale subnet routes
 #   status  print what is active
 #   guard   run from cron each minute: if the hotel network overlaps a home
-#           route (e.g. hotel is 192.168.1.x or 10.0.x), stop accepting home
-#           routes so the uplink keeps working; restore them when it no longer
-#           overlaps. Also pauses the tunnel while a hotel sign-in page is
-#           pending (see portal_guard).
-# Settings: /etc/home-tunnel.conf (EXIT_NODE=, HOME_DNS=, HOME_ROUTES=)
+#           route (e.g. hotel and home both use 192.168.1.x), stop accepting
+#           home routes so the uplink keeps working; restore them when it no
+#           longer overlaps. Also pauses the tunnel while a hotel sign-in page
+#           is pending (see portal_guard).
+#
+# Settings: /etc/home-tunnel.conf (kept across upgrades, written by
+# travel-firstboot). Nothing about anyone's home network is in the image:
+#   EXIT_NODE=    Tailscale name or 100.x address of the home exit node.
+#                 Empty: use the only exit node the tailnet offers, if there
+#                 is exactly one.
+#   HOME_DNS=     resolver(s) to use while the tunnel is on, e.g. your home
+#                 router. Empty: PUBLIC_DNS, reached through the exit node,
+#                 so the hotel never sees the lookups.
+#   HOME_ROUTES=  home subnets, for the overlap check. Empty: the subnet
+#                 routes the tailnet's peers advertise.
 
 CONF=/etc/home-tunnel.conf
 STATE=/etc/home-tunnel.state
-EXIT_NODE=ubuntu-test
-HOME_DNS=192.168.0.1
-# routes ubuntu-test advertises (keep in sync with the tailnet)
-HOME_ROUTES="10.0.0.0/9 192.168.0.0/24 192.168.1.0/24 192.168.8.0/23"
+EXIT_NODE=
+HOME_DNS=
+HOME_ROUTES=
+PUBLIC_DNS="1.1.1.1 9.9.9.9"
 [ -r "$CONF" ] && . "$CONF"
 
 log() { logger -t home-tunnel "$*"; echo "$*"; }
 
+# the exit node: as configured, else the tailnet's only exit node (its 100.x address)
+exit_node() {
+	[ -n "$EXIT_NODE" ] && { echo "$EXIT_NODE"; return 0; }
+	tailscale exit-node list 2>/dev/null | awk '$1 ~ /^100\./ { n++; ip = $1 } END { if (n == 1) { print ip; exit 0 } exit 1 }'
+}
+
+# IPv4 subnets the tailnet routes home: as configured, else what peers advertise
+home_routes() {
+	[ -n "$HOME_ROUTES" ] && { echo "$HOME_ROUTES"; return; }
+	tailscale status --json 2>/dev/null | jsonfilter -e '@.Peer[*].PrimaryRoutes[*]' 2>/dev/null |
+		grep -v -e ':' -e '^0\.0\.0\.0/0$' | sort -u
+}
+
 dns_home() {
+	local d
 	uci -q set dhcp.@dnsmasq[0].noresolv='1'
 	uci -q delete dhcp.@dnsmasq[0].server
-	uci -q add_list dhcp.@dnsmasq[0].server="$HOME_DNS"
+	for d in ${HOME_DNS:-$PUBLIC_DNS}; do uci -q add_list dhcp.@dnsmasq[0].server="$d"; done
 	uci commit dhcp; /etc/init.d/dnsmasq reload
 }
 
@@ -39,7 +63,7 @@ dns_uplink() {
 uplink_collides() {
 	{
 		ip -4 route show table main proto kernel scope link | awk '{print "U", $1}'
-		for r in $HOME_ROUTES; do echo "T $r"; done
+		for r in $(home_routes); do echo "T $r"; done
 	} | awk '
 	function ip2n(s,  a) { split(s, a, "."); return ((a[1]*256 + a[2])*256 + a[3])*256 + a[4] }
 	function lo(c,  p, b) { split(c, p, "/"); b = (p[2] == "" ? 32 : p[2]); return int(ip2n(p[1]) / 2^(32-b)) * 2^(32-b) }
@@ -59,7 +83,7 @@ uplink_collides() {
 # before trying it again instead of flapping.
 PORTAL=/tmp/home-tunnel.portal
 portal_guard() {
-	local st now since
+	local st now since node
 
 	if [ "$(cat "$STATE" 2>/dev/null)" != on ]; then
 		rm -f "$PORTAL" "$PORTAL.restored"
@@ -85,7 +109,8 @@ portal_guard() {
 		[ "$now" -ge "$(cat "$PORTAL")" ] || return
 		rm -f "$PORTAL"
 		echo "$now" > "$PORTAL.restored"
-		tailscale set --exit-node="$EXIT_NODE" --exit-node-allow-lan-access=true && dns_home
+		node="$(exit_node)" || { log "no exit node configured or offered: staying direct"; return; }
+		tailscale set --exit-node="$node" --exit-node-allow-lan-access=true && dns_home
 		log "uplink has internet again: tunnel back on"
 		;;
 	esac
@@ -94,10 +119,14 @@ portal_guard() {
 case "$1" in
 on)
 	rm -f "$PORTAL" "$PORTAL.restored"
-	tailscale set --accept-routes=true --exit-node="$EXIT_NODE" --exit-node-allow-lan-access=true || exit 1
+	node="$(exit_node)" || {
+		log "no exit node: set EXIT_NODE in $CONF (the tailnet offers none, or more than one)"
+		exit 1
+	}
+	tailscale set --accept-routes=true --exit-node="$node" --exit-node-allow-lan-access=true || exit 1
 	echo on > "$STATE"
 	dns_home
-	log "home tunnel ON via $EXIT_NODE"
+	log "home tunnel ON via $node"
 	;;
 off)
 	rm -f "$PORTAL" "$PORTAL.restored"

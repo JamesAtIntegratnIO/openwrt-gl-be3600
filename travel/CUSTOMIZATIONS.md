@@ -104,7 +104,7 @@ editor.
 - **`off` (hotel / portal mode)**: internet goes straight out the local uplink with the uplink's DNS, while home subnets stay reachable through Tailscale subnet routes.
 - **`guard`** (cron, every minute, and on uplink hotplug): if the hotel's subnet overlaps a home route, it stops accepting home routes until it no longer overlaps. While a sign-in page is pending, it pauses the exit node and restores it once the internet works ([`ca70d87`](https://github.com/JamesAtIntegratnIO/openwrt-gl-be3600/commit/ca70d8766b)).
 - Tailscale over DERP rides on port 443, so it survives hotels that block UDP and WireGuard.
-- Settings: `EXIT_NODE`, `HOME_DNS`, `HOME_ROUTES` in `/etc/home-tunnel.conf`. **The defaults at the top of the script are the author's own network. Replace them via that file.**
+- Settings live in `/etc/home-tunnel.conf` (kept across upgrades; `travel-firstboot` step 6 writes it). The image has no defaults for anyone's home: `EXIT_NODE` empty uses the tailnet's only exit node, `HOME_DNS` empty uses public resolvers reached through the tunnel (so the hotel never sees lookups), `HOME_ROUTES` empty uses the subnet routes the tailnet's peers advertise.
 
 ## 7. Web UI: start page, Travel page, LuCI pages
 
@@ -198,7 +198,7 @@ the rest. The pinned Wi-Fi list and kernel reconciliation apply as-is.
 4. **Radar/DFS and 5 GHz scan workarounds** in `slate-panel-uplink` exist for ath12k on this board. On MediaTek (most other GL travel routers) the AP can usually do CAC and scan from the AP interface; the preference order still does no harm, but test it.
 5. **Country code** is set in firstboot and in the port's `96-gl-be3600-country`. Set your own.
 6. **LAN subnet** 192.168.111.0/24 is set in uci-defaults and in uhttpd's listen addresses. Pick one that won't collide with your home or common hotel ranges.
-7. **`home-tunnel` defaults** (exit node name, home DNS, home routes) are the author's. Put yours in `/etc/home-tunnel.conf`, or change the defaults.
+7. **`home-tunnel` settings** (exit node, home DNS, home routes) go in `/etc/home-tunnel.conf`; `travel-firstboot` asks for them, and empty values fall back to what the tailnet offers.
 8. **Hostname and SSID** are set in uci-defaults and `travel-firstboot`. Rename both.
 9. **Two firmware slots** depend on this board's U-Boot, flash layout and FIT config names. Many GL models (MediaTek ones especially) already ship dual boot or a recovery page with their own semantics. Read your device's U-Boot env (`fw_printenv`) and partition table before copying any of it. The design (try once, health check, atomic commit, read-only boot partitions) transfers; the script doesn't.
 10. **Read-only boot partitions.** Check `/sys/class/mtd/mtd*/flags` on your device. If U-Boot, ART or the partition table show writable, fix that before anything else.
