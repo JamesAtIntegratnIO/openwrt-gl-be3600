@@ -34,6 +34,11 @@ case "$trm" in
 *"net cp"*) signin=1 ;;
 *) [ "$portal" = portal ] && signin=1 || signin=0 ;;
 esac
+# default route's device; a sign-in page on a standby repeater link does not
+# matter while something else (the cable) carries the traffic
+dev="$(ip -4 route show default 2>/dev/null | awk '$0 !~ /tailscale/ {for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')"
+wdev="$(ifstatus trm_wwan 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)"
+[ "$signin" = 1 ] && [ -n "$dev" ] && [ "$dev" != "$wdev" ] && signin=0
 if [ "$signin" = 1 ]; then
 	# the hotel wants a sign-in before anything works
 	tunnel=signin
@@ -58,7 +63,6 @@ echo "tunnel=$tunnel"
 
 uplink=
 bars=-1
-dev="$(ip -4 route show default 2>/dev/null | awk '$0 !~ /tailscale/ {for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')"
 if [ -n "$dev" ]; then
 	info="$(iwinfo "$dev" info 2>/dev/null)"
 	ssid="$(echo "$info" | sed -n 's/.*ESSID: "\(.*\)"$/\1/p')"
