@@ -517,7 +517,7 @@ function render() {
 	$("p-net-cap").textContent = online ? st.uplink : "No internet";
 	$("p-l1").className = "link " + (!online ? "" : st.tunnel === "home" ? "home" : "ok");
 	$("p-tun-cap").textContent = st.tunnel === "home" ? "Via home" : st.tunnel === "signin" ? "Sign-in needed" : "Direct";
-	$("p-cli-cap").textContent = st.clients + (st.clients === 1 ? " device" : " devices");
+	$("p-cli-cap").replaceChildren(el("span", { class: "mono" }, String(st.clients)), st.clients === 1 ? " device" : " devices");
 
 	/* ethernet */
 	const wan = st.wan || {};
