@@ -19,7 +19,7 @@ uci set dropbear.@dropbear[0].RootPasswordAuth='off'
 uci commit dropbear
 
 echo "== 3/5 Wi-Fi key for SSID TravelAndChill (min 8 chars, NOT the old GL.iNet one)"
-stty -echo; read -r PSK; stty echo; echo
+read -rs PSK; echo
 [ "${#PSK}" -ge 8 ] || { echo "too short"; exit 1; }
 [ -n "$(uci -q show wireless | grep '=wifi-device')" ] || wifi config
 n=0
@@ -41,7 +41,7 @@ done
 uci commit wireless
 
 echo "== 4/5 PIN for the side screen (4 to 8 digits; guards the tunnel switch and Wi-Fi QR)"
-stty -echo; read -r PIN; stty echo; echo
+read -rs PIN; echo
 case "$PIN" in *[!0-9]*|"") echo "digits only"; exit 1 ;; esac
 [ "${#PIN}" -ge 4 ] && [ "${#PIN}" -le 8 ] || { echo "4 to 8 digits"; exit 1; }
 ( umask 077; printf '%s\n' "$PIN" > /etc/slate-panel.pin )
