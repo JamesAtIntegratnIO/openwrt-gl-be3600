@@ -18,9 +18,9 @@ uci set dropbear.@dropbear[0].PasswordAuth='off'
 uci set dropbear.@dropbear[0].RootPasswordAuth='off'
 uci commit dropbear
 
-echo "== 3/5 Wi-Fi key for SSID TravelAndChill (min 8 chars, NOT the old GL.iNet one)"
+echo "== 3/5 Wi-Fi key for SSID TravelAndChill (min 12 chars, NOT the old GL.iNet one)"
 read -rs PSK; echo
-[ "${#PSK}" -ge 8 ] || { echo "too short"; exit 1; }
+[ "${#PSK}" -ge 12 ] || { echo "too short"; exit 1; }
 [ -n "$(uci -q show wireless | grep '=wifi-device')" ] || wifi config
 n=0
 for radio in $(uci show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-device$/\1/p"); do

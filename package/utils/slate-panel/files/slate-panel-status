@@ -1,7 +1,17 @@
 #!/bin/sh
 # Feeds /usr/bin/slate-panel.
-#   (no args)  tunnel=home|off|down|paused, uplink=..., clients=N
+#   (no args)  tunnel=home|off|down|paused|signin|direct, mode=on|off (the
+#              switch itself), uplink=NAME (empty if none),
+#              bars=0-4 (-1 unless Wi-Fi), clients=N
 #   wifi       ssid=... and key=... of the first enabled AP on the lan network
+
+dbm_bars() {
+	if [ "$1" -ge -55 ]; then echo 4
+	elif [ "$1" -ge -67 ]; then echo 3
+	elif [ "$1" -ge -75 ]; then echo 2
+	elif [ "$1" -ge -85 ]; then echo 1
+	else echo 0; fi
+}
 
 if [ "$1" = wifi ]; then
 	for s in $(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-iface$/\1/p"); do
@@ -18,8 +28,25 @@ if [ "$1" = wifi ]; then
 fi
 
 mode="$(cat /etc/home-tunnel.state 2>/dev/null)"
-if [ -f /tmp/home-tunnel.collision ]; then
+trm="$(jsonfilter -i /var/run/travelmate/travelmate.runtime.json -e '@.data.travelmate_status' 2>/dev/null)"
+portal="$(sed -n 's/^state=//p' /tmp/slate-panel.portal 2>/dev/null)"
+case "$trm" in
+*"net cp"*) signin=1 ;;
+*) [ "$portal" = portal ] && signin=1 || signin=0 ;;
+esac
+# default route's device; a sign-in page on a standby repeater link does not
+# matter while something else (the cable) carries the traffic
+dev="$(ip -4 route show default 2>/dev/null | awk '$0 !~ /tailscale/ {for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')"
+wdev="$(ifstatus trm_wwan 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)"
+[ "$signin" = 1 ] && [ -n "$dev" ] && [ "$dev" != "$wdev" ] && signin=0
+if [ "$signin" = 1 ]; then
+	# the hotel wants a sign-in before anything works
+	tunnel=signin
+elif [ -f /tmp/home-tunnel.collision ]; then
 	tunnel=paused
+elif [ "$mode" = on ] && [ -f /tmp/home-tunnel.portal ]; then
+	# home-tunnel guard went direct because the tunnel had no internet
+	tunnel=direct
 elif [ "$mode" = on ]; then
 	# "home" only while the tailnet is up and an exit node is really in use
 	if timeout 3 tailscale status --json 2>/dev/null | grep -q '"ExitNode": *true'; then
@@ -30,27 +57,42 @@ elif [ "$mode" = on ]; then
 else
 	tunnel=off
 fi
+echo "mode=${mode:-off}"
+echo "portal_url=$(sed -n 's/^url=//p' /tmp/slate-panel.portal 2>/dev/null)"
 echo "tunnel=$tunnel"
 
-uplink=none
-dev="$(ip -4 route show default 2>/dev/null | awk '$0 !~ /tailscale/ {for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')"
+uplink=
+bars=-1
 if [ -n "$dev" ]; then
-	ssid="$(iwinfo "$dev" info 2>/dev/null | sed -n 's/.*ESSID: "\(.*\)"$/\1/p')"
+	info="$(iwinfo "$dev" info 2>/dev/null)"
+	ssid="$(echo "$info" | sed -n 's/.*ESSID: "\(.*\)"$/\1/p')"
 	if [ -n "$ssid" ]; then
-		uplink="$ssid (wifi)"
+		uplink="$ssid"
+		sig="$(echo "$info" | sed -n 's/.*Signal: \(-[0-9]*\) dBm.*/\1/p')"
+		bars=0
+		[ -n "$sig" ] && bars=$(dbm_bars "$sig")
 	else
 		case "$dev" in
-		usb*|wwan*|eth1*) uplink="$dev (tether)" ;;
-		*) uplink="$dev (wired)" ;;
+		usb*|wwan*|eth1*) uplink="Phone tether" ;;
+		*) uplink="Wired" ;;
 		esac
 	fi
 fi
 echo "uplink=$uplink"
+echo "bars=$bars"
 
+# Count Wi-Fi clients on our access points from hostapd's ubus objects. (The
+# old iwinfo "Mode:" match was greedy, read "HT Mode: EHT80" and counted nobody.)
 n=0
-for d in $(iwinfo 2>/dev/null | sed -n 's/^\([^ ]*\) *ESSID.*/\1/p'); do
-	[ "$(iwinfo "$d" info 2>/dev/null | sed -n 's/.*Mode: \([A-Za-z]*\).*/\1/p')" = Master ] || continue
-	c=$(iwinfo "$d" assoclist 2>/dev/null | grep -c dBm)
+objs="$(ubus list 'hostapd.*' 2>/dev/null)"
+for o in $objs; do
+	c=$(ubus call "$o" get_clients 2>/dev/null | jsonfilter -e '@.clients[*].assoc' 2>/dev/null | grep -c true)
 	n=$((n + c))
 done
+if [ -z "$objs" ]; then
+	for d in $(iw dev 2>/dev/null | awk '$1 == "Interface" {i = $2} $1 == "type" && $2 == "AP" {print i}'); do
+		c=$(iw dev "$d" station dump 2>/dev/null | grep -c '^Station')
+		n=$((n + c))
+	done
+fi
 echo "clients=$n"

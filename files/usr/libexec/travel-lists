@@ -1,0 +1,25 @@
+#!/bin/sh
+# Refresh the banIP and adblock lists once a day, but only while the internet
+# really works (a travel router is often off at night, or stuck behind a hotel
+# sign-in page, so a fixed-time cron job would mostly miss).
+#   travel-lists          refresh if the lists are older than a day
+#   travel-lists now      refresh regardless of age
+STAMP=/etc/travel-lists.stamp
+LOCK=/tmp/travel-lists.lock
+
+now="$(date +%s)"
+[ "$now" -gt 1700000000 ] || exit 0		# clock not set yet (no battery clock)
+last="$(cat "$STAMP" 2>/dev/null)"
+case "$last" in ''|*[!0-9]*) last=0 ;; esac
+if [ "$1" != now ] && [ "$last" -le "$now" ] && [ $((now - last)) -lt 86400 ]; then
+	exit 0
+fi
+# real internet, not a sign-in page
+[ "$(curl -s -m 8 http://detectportal.firefox.com/success.txt 2>/dev/null)" = success ] || exit 0
+
+mkdir "$LOCK" 2>/dev/null || exit 0
+trap 'rmdir "$LOCK"' EXIT
+logger -t travel-lists "refreshing block lists"
+[ -x /etc/init.d/banip ] && /etc/init.d/banip reload
+[ -x /etc/init.d/adblock ] && /etc/init.d/adblock reload
+echo "$now" > "$STAMP"
