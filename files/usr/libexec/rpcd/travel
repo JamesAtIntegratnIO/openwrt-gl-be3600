@@ -114,6 +114,13 @@ status() {
 
 # The little that the start page shows before anyone signs in: the same facts
 # the side screen shows while it is locked. No addresses, no saved networks.
+# The side screen refreshes this file every 5 s; reading it keeps the open
+# call cheap. Fall back to asking only when the panel is not running.
+summary_source() {
+	local f=/tmp/slate-panel.status now mt
+	now="$(date +%s)"; mt="$(date -r "$f" +%s 2>/dev/null || echo 0)"
+	if [ -s "$f" ] && [ $((now - mt)) -lt 30 ]; then cat "$f"; else /usr/libexec/slate-panel-status 2>/dev/null; fi
+}
 summary() {
 	local k v
 
@@ -124,7 +131,7 @@ summary() {
 		bars|clients) json_add_int "$k" "$v" ;;
 		esac
 	done <<-EOT
-		$(/usr/libexec/slate-panel-status 2>/dev/null)
+		$(summary_source)
 	EOT
 	json_add_string name "$(/usr/libexec/slate-panel-status wifi 2>/dev/null | sed -n 's/^ssid=//p')"
 	json_add_boolean banip "$([ "$(uci -q get banip.global.ban_enabled)" = 1 ] && echo 1 || echo 0)"
