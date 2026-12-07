@@ -29,9 +29,10 @@ fi
 
 mode="$(cat /etc/home-tunnel.state 2>/dev/null)"
 trm="$(jsonfilter -i /var/run/travelmate/travelmate.runtime.json -e '@.data.travelmate_status' 2>/dev/null)"
+portal="$(sed -n 's/^state=//p' /tmp/slate-panel.portal 2>/dev/null)"
 case "$trm" in
 *"net cp"*) signin=1 ;;
-*) signin=0 ;;
+*) [ "$portal" = portal ] && signin=1 || signin=0 ;;
 esac
 if [ "$signin" = 1 ]; then
 	# the hotel wants a sign-in before anything works
@@ -52,6 +53,7 @@ else
 	tunnel=off
 fi
 echo "mode=${mode:-off}"
+echo "portal_url=$(sed -n 's/^url=//p' /tmp/slate-panel.portal 2>/dev/null)"
 echo "tunnel=$tunnel"
 
 uplink=

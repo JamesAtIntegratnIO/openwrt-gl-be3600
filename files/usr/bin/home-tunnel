@@ -52,13 +52,12 @@ uplink_collides() {
 }
 
 # Hotel sign-in pages cannot load through the tunnel, and travelmate drops an
-# uplink it believes has no internet. So while the tunnel is on and travelmate
-# reports a sign-in page ("net cp") or no internet ("net nok") on the Wi-Fi
-# uplink, go direct; once it reports "net ok", put the tunnel back. If the
+# uplink it believes has no internet. So while the tunnel is on and
+# slate-panel-portal reports a sign-in page or no internet on the Wi-Fi
+# uplink, go direct; once it reports ok, put the tunnel back. If the
 # tunnel itself is what breaks the internet (home unreachable), wait 30 min
 # before trying it again instead of flapping.
 PORTAL=/tmp/home-tunnel.portal
-TRM_RUNTIME=/var/run/travelmate/travelmate.runtime.json
 portal_guard() {
 	local st now since
 
@@ -66,10 +65,10 @@ portal_guard() {
 		rm -f "$PORTAL" "$PORTAL.restored"
 		return
 	fi
-	st="$(jsonfilter -i "$TRM_RUNTIME" -e '@.data.travelmate_status' 2>/dev/null)"
+	st="$(sed -n 's/^state=//p' /tmp/slate-panel.portal 2>/dev/null)"
 	now="$(date +%s)"
 	case "$st" in
-	*"net cp"*|*"net nok"*)
+	portal|offline)
 		[ -f "$PORTAL" ] && return
 		since="$(cat "$PORTAL.restored" 2>/dev/null)"
 		if [ -n "$since" ] && [ $((now - since)) -lt 600 ]; then
@@ -81,7 +80,7 @@ portal_guard() {
 		dns_uplink
 		log "uplink reports '$st': tunnel paused, going direct"
 		;;
-	*"net ok"*)
+	ok)
 		[ -f "$PORTAL" ] || return
 		[ "$now" -ge "$(cat "$PORTAL")" ] || return
 		rm -f "$PORTAL"
@@ -114,6 +113,7 @@ status)
 	uplink_collides && echo "WARNING: hotel subnet overlaps a home route (home routes paused)"
 	;;
 guard)
+	[ -x /usr/libexec/slate-panel-portal ] && /usr/libexec/slate-panel-portal
 	pidof tailscaled >/dev/null || exit 0
 	if out="$(uplink_collides)"; then
 		# act and log once per collision, not every minute

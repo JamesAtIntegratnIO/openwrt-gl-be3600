@@ -27,7 +27,7 @@ uci -q batch <<'EOF'
 set travelmate.global.trm_enabled='1'
 set travelmate.global.trm_captive='1'
 set travelmate.global.trm_proactive='1'
-set travelmate.global.trm_netcheck='1'
+set travelmate.global.trm_netcheck='0'
 set travelmate.global.trm_iface='trm_wwan'
 set travelmate.global.trm_autoadd='0'
 EOF
