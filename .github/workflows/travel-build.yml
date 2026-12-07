@@ -54,22 +54,18 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
-          sudo docker image prune -af >/dev/null || true
-          df -h /
-
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref || github.sha }}
 
       # Everything that ends up compiled, hashed. files/ is only copied into
-      # the image, and docs and the sync workflow do not affect it.
+      # the image and docs do not affect it. The workflows are left out too, so
+      # fixing a CI step does not cost a full build: after changing how this
+      # workflow configures or compiles the build, run it once with "full".
       - name: Plan
         id: plan
         run: |
-          base=$(git ls-tree -r HEAD | grep -v -P '\t(files/|travel/[^/]*\.md$|README\.md$|\.github/workflows/travel-sync\.yml$)' | sha256sum | cut -c1-24)
+          base=$(git ls-tree -r HEAD | grep -v -P '\t(files/|travel/[^/]*\.md$|README\.md$|\.github/)' | sha256sum | cut -c1-24)
           echo "base=$base" >> "$GITHUB_OUTPUT"
           echo "stamp=$(date -u +%Y.%m.%d)-$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
 
@@ -94,6 +90,13 @@ jobs:
           printf 'tag=travel-%s\nbuilt=%s\npath=%s\nrepo=%s\n' "${{ steps.plan.outputs.stamp }}" \
             "$(date -u +%s)" "$m" "$GITHUB_REPOSITORY" > files/etc/travel-release
           cat files/etc/travel-release
+
+      - name: Free disk space
+        if: steps.mode.outputs.fast != 'true'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo docker image prune -af >/dev/null || true
+          df -h /
 
       - name: Kernel patches apply
         if: steps.mode.outputs.fast != 'true'
@@ -140,8 +143,9 @@ jobs:
           cat configs/be3600-extra.config travel/travel.config > .config
           # CI only: compiler cache, and an ImageBuilder that carries every
           # built package so the fast path needs no package feed
-          printf '%s\n' CONFIG_CCACHE=y CONFIG_IB=y CONFIG_IB_STANDALONE=y >> .config
+          printf '%s\n' CONFIG_DEVEL=y CONFIG_CCACHE=y CONFIG_IB=y CONFIG_IB_STANDALONE=y >> .config
           make defconfig
+          grep -q '^CONFIG_CCACHE=y' .config || echo "::warning::CONFIG_CCACHE did not survive defconfig; full builds will not reuse compiler output"
           # every package asked for in travel.config must have survived defconfig
           missing=0
           for p in $(sed -n 's/^CONFIG_PACKAGE_\(.*\)=y$/\1/p' travel/travel.config); do
@@ -186,6 +190,16 @@ jobs:
         run: |
           mkdir ibx && tar -C ibx --strip-components=1 -xf ib/*imagebuilder*.tar.zst
           pkgs=$(cut -d' ' -f1 ib/packages.manifest | tr '\n' ' ')
+          # The ImageBuilder adds the target's and the board's default
+          # packages on its own. Those the full build did not use (our config
+          # swaps some, e.g. the wpad flavour) are named with a leading minus.
+          defaults=$(make -C ibx --no-print-directory info 2>/dev/null \
+            | sed -n 's/^Default Packages: //p; /^glinet_gl-be3600:/,/^$/ s/^ *Packages: //p')
+          for d in $defaults; do
+            case "$d" in -*) continue ;; esac
+            grep -q "^$d " ib/packages.manifest || pkgs="$pkgs -$d"
+          done
+          echo "left out: $(echo "$pkgs" | tr ' ' '\n' | grep '^-' | tr '\n' ' ')"
           make -C ibx image PROFILE=glinet_gl-be3600 EXTRA_IMAGE_NAME=travel \
             FILES="$GITHUB_WORKSPACE/files" PACKAGES="$pkgs"
           echo "BIN=ibx/bin/targets/qualcommbe/ipq53xx" >> "$GITHUB_ENV"
