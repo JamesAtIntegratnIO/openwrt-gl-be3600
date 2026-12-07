@@ -5,10 +5,10 @@
 # the Tailscale login.
 set -e
 
-echo "== 1/5 root password (used by LuCI)"
+echo "== 1/6 root password (used by LuCI)"
 passwd root
 
-echo "== 2/5 SSH public key (paste one line, e.g. ~/.ssh/id_ed25519.pub from your laptop)"
+echo "== 2/6 SSH public key (paste one line, e.g. ~/.ssh/id_ed25519.pub from your laptop)"
 read -r KEY
 case "$KEY" in ssh-*) ;; *) echo "that does not look like a public key"; exit 1 ;; esac
 mkdir -p /etc/dropbear
@@ -18,7 +18,7 @@ uci set dropbear.@dropbear[0].PasswordAuth='off'
 uci set dropbear.@dropbear[0].RootPasswordAuth='off'
 uci commit dropbear
 
-echo "== 3/5 Wi-Fi key for SSID TravelAndChill (min 12 chars, NOT the old GL.iNet one)"
+echo "== 3/6 Wi-Fi key for SSID TravelAndChill (min 12 chars, NOT the old GL.iNet one)"
 read -rs PSK; echo
 [ "${#PSK}" -ge 12 ] || { echo "too short"; exit 1; }
 [ -n "$(uci -q show wireless | grep '=wifi-device')" ] || wifi config
@@ -40,18 +40,31 @@ done
 [ "$n" -gt 0 ] || { echo "no radios found (check: iw phy; logread | grep ath12k)"; exit 1; }
 uci commit wireless
 
-echo "== 4/5 PIN for the side screen (4 to 8 digits; guards the tunnel switch and Wi-Fi QR)"
+echo "== 4/6 PIN for the side screen (4 to 8 digits; guards the tunnel switch and Wi-Fi QR)"
 read -rs PIN; echo
 case "$PIN" in *[!0-9]*|"") echo "digits only"; exit 1 ;; esac
 [ "${#PIN}" -ge 4 ] && [ "${#PIN}" -le 8 ] || { echo "4 to 8 digits"; exit 1; }
 ( umask 077; printf '%s\n' "$PIN" > /etc/slate-panel.pin )
 
-echo "== 5/5 Tailscale (open the printed URL on your phone/Mac and approve)"
+echo "== 5/6 Tailscale (open the printed URL on your phone/Mac and approve)"
 /etc/init.d/tailscale enable
 /etc/init.d/tailscale start
 sleep 3
 tailscale up --hostname=travelandchill --accept-routes --accept-dns=false --ssh=false
 echo off > /etc/home-tunnel.state
+
+echo "== 6/6 Home tunnel (Enter keeps what is already set; see /usr/bin/home-tunnel)"
+CONF=/etc/home-tunnel.conf
+EXIT_NODE=; HOME_DNS=; HOME_ROUTES=
+[ -r "$CONF" ] && . "$CONF"
+tailscale exit-node list 2>/dev/null || true
+printf 'Exit node name or 100.x address [%s]: ' "${EXIT_NODE:-the only one offered}"
+read -r v; [ -n "$v" ] && EXIT_NODE="$v"
+printf 'Home DNS while the tunnel is on, e.g. your home router [%s]: ' "${HOME_DNS:-public DNS through the tunnel}"
+read -r v; [ -n "$v" ] && HOME_DNS="$v"
+printf 'Home subnets, space separated [%s]: ' "${HOME_ROUTES:-whatever the tailnet advertises}"
+read -r v; [ -n "$v" ] && HOME_ROUTES="$v"
+( umask 077; printf 'EXIT_NODE="%s"\nHOME_DNS="%s"\nHOME_ROUTES="%s"\n' "$EXIT_NODE" "$HOME_DNS" "$HOME_ROUTES" > "$CONF" )
 
 /etc/init.d/dropbear restart
 wifi reload

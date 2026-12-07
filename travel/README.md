@@ -69,7 +69,7 @@ Then LuCI > Services > Travelmate to add an uplink, and LuCI > System >
 Custom Commands for "Home tunnel ON" / "Portal mode".
 
 `/usr/bin/home-tunnel on|off|status|guard`: `on` sends all traffic through the
-home exit node (`EXIT_NODE` in `/etc/home-tunnel.conf`); `off` uses the local
+home exit node (`/etc/home-tunnel.conf`, written by `travel-firstboot`; empty values fall back to the tailnet's only exit node, its advertised routes and public DNS through the tunnel); `off` uses the local
 uplink directly while home subnets stay reachable; `guard` (cron, every
 minute) pauses home routes while the uplink's subnet overlaps them.
 
