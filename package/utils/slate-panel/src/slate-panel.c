@@ -690,7 +690,7 @@ static void tap(struct app *a, int x, int y, int64_t now)
 			if (i >= a->nnet)
 				break;
 			if (!strcmp(a->nets[i].flag, "locked")) {
-				a->msg = "This one needs a password\nJoin it from the web page instead";
+				a->msg = "This one needs a password\nOn your phone: http://192.168.111.1";
 				a->msg_until = now + 3500;
 				break;
 			}
@@ -921,7 +921,7 @@ static int render_test(const char *prefix)
 	memcpy(a.nets, demo, sizeof(demo));
 	a.nnet = 4;
 	draw(&a, 0); write_ppm(prefix, "uplink");
-	a.msg = "This one needs a password\nJoin it from the web page instead";
+	a.msg = "This one needs a password\nOn your phone: http://192.168.111.1";
 	a.msg_until = 1;
 	draw(&a, 0); write_ppm(prefix, "uplink-msg");
 	a.msg = NULL;

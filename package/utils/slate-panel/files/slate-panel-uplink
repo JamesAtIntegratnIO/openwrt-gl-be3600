@@ -31,7 +31,7 @@ find_sta() {	# section name of the saved uplink with SSID $1
 
 # One radio's neighbours as "dBm|open or locked|radio|ssid" lines.
 scan_radio() {
-	local radio="$1" ifn="$2" out phy tmpif="scan${1#radio}"
+	local radio="$1" ifn="$2" out phy raw try tmpif="scan${1#radio}"
 
 	out="$(iwinfo "$ifn" scan 2>/dev/null | awk -v radio="$radio" '
 		/ESSID: "/ { s = $0; sub(/^[^"]*"/, "", s); sub(/"$/, "", s); ssid = s }
@@ -50,7 +50,12 @@ scan_radio() {
 	[ -n "$phy" ] || return
 	iw phy "$phy" interface add "$tmpif" type managed 2>/dev/null || return
 	ip link set "$tmpif" up 2>/dev/null
-	iw dev "$tmpif" scan 2>/dev/null | awk -v radio="$radio" '
+	# the failed attempt above leaves the radio busy for a few seconds
+	for try in 1 2 3 4; do
+		raw="$(iw dev "$tmpif" scan 2>/dev/null)" && [ -n "$raw" ] && break
+		sleep 2
+	done
+	echo "$raw" | awk -v radio="$radio" '
 		function flush() {
 			if (ssid != "") print sig "|" (sec ? "locked" : "open") "|" radio "|" ssid
 			ssid = ""; sec = 0
