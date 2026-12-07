@@ -127,6 +127,8 @@ try)
 	# Boot the other slot once; it becomes the default only if it is healthy.
 	[ "$(slot_state)" = committed ] || { echo "no second slot to try (state $(slot_state))"; exit 1; }
 	slot_probed || { echo "run 'fwslot probe' and reboot first"; exit 1; }
+	set -- $(slot_ids "$(slot_other "$(slot_current)")")
+	slot_is_fit "$(slot_ubidev)" "$1" || { echo "the other slot holds no kernel image"; exit 1; }
 	slot_env_arm 1 "" "$(slot_other "$(slot_current)")" &&
 		echo "armed: the other slot boots once on the next reboot"
 	;;
