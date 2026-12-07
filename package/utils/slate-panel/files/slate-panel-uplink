@@ -224,6 +224,15 @@ add() {	# radio, key, ssid, [mac]
 		echo "password must be 8 to 63 characters" >&2
 		return 1
 	fi
+	# already on it: a rejoin would only restart the radio and drop the link
+	if [ -z "$key" ] && [ -z "$mac" ]; then
+		u="$(ifstatus "$IFACE" 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)"
+		if [ -n "$u" ] && [ "$(ifstatus "$IFACE" | jsonfilter -e '@.up')" = true ] &&
+			[ "$(iwinfo "$u" info 2>/dev/null | sed -n 's/.*ESSID: "\(.*\)"$/\1/p')" = "$ssid" ]; then
+			echo "already connected"
+			return 0
+		fi
+	fi
 	local known=1
 	s="$(find_sta "$ssid")" || { known=0; s="$(uci add wireless wifi-iface)"; }
 	# moving a saved network to another radio: drop its old travelmate entry
