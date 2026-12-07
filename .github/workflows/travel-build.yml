@@ -140,8 +140,9 @@ jobs:
           cat configs/be3600-extra.config travel/travel.config > .config
           # CI only: compiler cache, and an ImageBuilder that carries every
           # built package so the fast path needs no package feed
-          printf '%s\n' CONFIG_CCACHE=y CONFIG_IB=y CONFIG_IB_STANDALONE=y >> .config
+          printf '%s\n' CONFIG_DEVEL=y CONFIG_CCACHE=y CONFIG_IB=y CONFIG_IB_STANDALONE=y >> .config
           make defconfig
+          grep -q '^CONFIG_CCACHE=y' .config || echo "::warning::CONFIG_CCACHE did not survive defconfig; full builds will not reuse compiler output"
           # every package asked for in travel.config must have survived defconfig
           missing=0
           for p in $(sed -n 's/^CONFIG_PACKAGE_\(.*\)=y$/\1/p' travel/travel.config); do
