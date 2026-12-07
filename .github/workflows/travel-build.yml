@@ -133,12 +133,28 @@ jobs:
           path: out/
           retention-days: 30
 
+      # Every build of the default branch is published under Releases, so the
+      # image to flash is one click from the repo page. PR and sync builds
+      # stay artifacts only (untested code should not look like a release).
       - name: Release
-        if: inputs.release
+        if: inputs.release || (github.event_name == 'push' && github.ref == 'refs/heads/gl-be3600')
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: travel-${{ steps.collect.outputs.stamp }}
+          KERNEL: ${{ steps.collect.outputs.kernel }}
         run: |
-          gh release create "travel-${{ steps.collect.outputs.stamp }}" out/* \
-            --repo "$GITHUB_REPOSITORY" --target "$(git rev-parse HEAD)" \
-            --title "Travel image ${{ steps.collect.outputs.stamp }}" \
-            --notes "Kernel 6.18${{ steps.collect.outputs.kernel }}. Flash the sysupgrade image from OpenWrt, the factory image from U-Boot recovery. See travel/README.md."
+          {
+            echo "Kernel 6.18$KERNEL, commit $(git rev-parse --short HEAD)."
+            echo
+            echo "- Already on this firmware: flash the **sysupgrade** image (LuCI > System > Backup / Flash Firmware, keep settings)."
+            echo "- From U-Boot recovery or GL firmware: use the **factory** image. See travel/README.md."
+            echo
+            echo '```'; cat out/sha256sums.txt; echo '```'
+          } > notes.md
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md --latest
+          else
+            gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" --target "$(git rev-parse HEAD)" \
+              --title "Travel image ${TAG#travel-}" --notes-file notes.md --latest
+          fi
