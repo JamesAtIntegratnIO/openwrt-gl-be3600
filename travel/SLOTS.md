@@ -172,7 +172,23 @@ without `slot_try`.
 | `fwslot try` + reboot, then plain reboot | Slot A through the trial path, committed, then through `bootipq` |
 | Trial with a failing `/etc/fwslot.d` hook | 300 s of failed checks, reboot, back on slot A by itself; no volume renamed, flags cleared, `last=failed` |
 
+| Upgrade to a different build (r0-6ceb170 to r0-10c0f5e), A to B, then B to A | Each slot written, tried and committed by the normal path, about 100 s each; second run used the image's own upgrade code with no hand patch |
+
 U-Boot, MIBIB, BOOTCONFIG and ART still hash equal to the stock backup.
+
+## In the web UI
+
+LuCI: System > Firmware slots. Travel page: System tab, Firmware card. Both
+show the running slot and version, the other slot and its version (read from
+its squashfs), the state, the last result, and offer "try the other slot",
+"keep this firmware" during a trial and "cancel the trial". Backend: ubus
+`travel slot_status` and `travel slot_action` (try, commit, cancel).
+
+Known small things: the first status call after a boot can show an empty
+version for the other slot (the next call fills it in); the router has no
+clock battery, so "last result" times taken before NTP syncs read early; a
+unit upgraded with settings kept has no `/etc/fw_env.config` (plain
+`fw_printenv` fails, `fwslot` uses its own config file).
 
 Found on the way:
 
