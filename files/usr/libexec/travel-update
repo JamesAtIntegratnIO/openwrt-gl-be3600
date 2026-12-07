@@ -31,8 +31,8 @@ set_state() {	# key value ...; rewrites those keys, keeps the rest
 		sed -i "/^$1=/d" "$STATE"; echo "$1=$2" >> "$STATE"; shift 2
 	done
 }
-die() { set_state phase error error "$1"; logger -t travel-update "failed: $1"; exit 1; }
-get() { curl -fsSL -m "${3:-30}" --retry 2 -o "$2" "$1"; }
+die() { rm -f "$DIR"/*.bin; set_state phase error error "$1" image ""; logger -t travel-update "failed: $1"; exit 1; }
+get() { curl -fsSL -m "${3:-30}" --retry "${4:-2}" -o "$2" "$1"; }
 online() { [ "$(curl -s -m 8 http://detectportal.firefox.com/success.txt 2>/dev/null)" = success ]; }
 
 repo="$(val $REL repo)"; tag="$(val $REL tag)"; built="$(num "$(val $REL built)")"
@@ -51,7 +51,7 @@ check() {
 	[ "$(date +%s)" -gt 1700000000 ] || die "the clock is not set yet"
 	online || die "no internet, or a sign-in page is in the way"
 	mkdir -p "$DIR"
-	get "$SITE/$repo/releases/latest/download/travel-release.txt" "$DIR/remote.txt" 20 \
+	get "$SITE/$repo/releases/latest/download/travel-release.txt" "$DIR/remote.txt" 10 1 \
 		|| die "could not reach the release page"
 	parse_remote "$DIR/remote.txt" || die "the release page gave no usable version"
 	if [ "$rbuilt" -gt "$built" ]; then
@@ -138,7 +138,7 @@ health() {	# run once after a boot that follows an install
 	[ -x /etc/init.d/tailscale ] && { pidof tailscaled >/dev/null || bad="$bad Tailscale;"; }
 	nft list table inet fw4 >/dev/null 2>&1 || bad="$bad firewall;"
 	printf 'result=%s\ntag=%s\nfrom=%s\nat=%s\ndetail=%s\n' "$([ -z "$bad" ] && echo ok || echo problems)" \
-		"$want" "$from" "$(date +%s)" "$bad" > "$LAST"
+		"$want" "$from" "$(date +%s)" "${bad# }" > "$LAST"
 	rm -f "$PENDING"
 	logger -t travel-update "after update to $want: ${bad:-all checks passed}"
 	# a two-slot layout can confirm the new slot here

@@ -420,6 +420,8 @@ call)
 			[ -n "$here" ] || { fail "The router is not on a network right now."; exit 0; }
 			uci -q del_list travel.update.home="$here"; uci add_list travel.update.home="$here" ;;
 		clear)	uci -q delete travel.update.home ;;
+		'') ;;
+		*) fail "home is here or clear"; exit 0 ;;
 		esac
 		uci commit travel
 		update_status
