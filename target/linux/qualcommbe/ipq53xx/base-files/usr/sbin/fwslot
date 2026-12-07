@@ -12,6 +12,34 @@ WAIT="${FWSLOT_WAIT:-300}"
 note() { logger -t fwslot "$*"; echo "$*"; }
 last() { echo "$1 $(date -u +%Y-%m-%dT%H:%M:%SZ) $2" > "$SLOT_STATE"; }
 
+# Version string of a root filesystem ("" = the running one).
+version_of() {
+	local v
+	v="$(sed -n '1s/^\(tag=\)\{0,1\}//p' "$1/etc/travel-release" 2>/dev/null)"
+	[ -n "$v" ] || v="$(sed -n "s/^DISTRIB_REVISION='\(.*\)'/\1/p" "$1/etc/openwrt_release" 2>/dev/null)"
+	echo "$v"
+}
+
+# What is installed in the slot that is not running. Looks into its squashfs
+# read-only, once per boot and per content (cached in /tmp).
+other_version() {	# ubidev rootfs-volume-id
+	local dev="/dev/ubiblock${1#ubi}_$2" made=0 v
+	local cache="/tmp/fwslot.other.$2.$(slot_vol_lebs "$1" "$2").$(cat "/sys/class/ubi/${1}_$2/upd_marker" 2>/dev/null)"
+	[ -s "$cache" ] && { cat "$cache"; return; }
+	slot_mknod "$1" "$2"
+	[ -b "$dev" ] || { ubiblock -c "/dev/${1}_$2" >/dev/null 2>&1 && made=1; }
+	mkdir -p /tmp/fwslot.mnt
+	if mount -t squashfs -o ro "$dev" /tmp/fwslot.mnt 2>/dev/null; then
+		v="$(version_of /tmp/fwslot.mnt)"
+		umount /tmp/fwslot.mnt
+	fi
+	rmdir /tmp/fwslot.mnt 2>/dev/null
+	[ "$made" = 1 ] && ubiblock -r "/dev/${1}_$2" >/dev/null 2>&1
+	rm -f /tmp/fwslot.other.*
+	[ -n "$v" ] && echo "$v" > "$cache"
+	echo "$v"
+}
+
 status() {
 	local cur ubidev st o
 	cur="$(slot_current)"; ubidev="$(slot_ubidev)"; st="$(slot_state)"
@@ -19,11 +47,16 @@ status() {
 	echo "state=$st"
 	if [ -n "$cur" ] && [ -n "$ubidev" ]; then
 		o="$(slot_other "$cur")"; set -- $(slot_ids "$o")
-		[ -n "$(slot_vol_name "$ubidev" "$1")" ] && echo "other=$o" || echo "other=none"
+		if [ -n "$(slot_vol_name "$ubidev" "$1")" ]; then
+			echo "other=$o"
+			echo "other_version=$(other_version "$ubidev" "$2")"
+		else
+			echo "other=none"
+		fi
 	fi
 	echo "pending=$(slot_env_get slot_try)"
 	echo "probed=$(slot_probed && echo 1 || echo 0)"
-	echo "version=$(cat /etc/travel-release 2>/dev/null || sed -n "s/^DISTRIB_REVISION='\(.*\)'/\1/p" /etc/openwrt_release)"
+	echo "version=$(version_of "")"
 	[ -s "$SLOT_STATE" ] && echo "last=$(cat "$SLOT_STATE")"
 	return 0
 }
