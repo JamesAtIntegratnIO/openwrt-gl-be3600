@@ -84,6 +84,28 @@ status() {
 		[ "$(uci -q get wireless."$s".mode)" = sta ] && json_add_string "" "$(uci -q get wireless."$s".ssid)"
 	done
 	json_close_array
+
+	# protection: what the router blocks for everyone behind it
+	json_add_object protect
+	json_add_boolean banip "$([ "$(uci -q get banip.global.ban_enabled)" = 1 ] && echo 1 || echo 0)"
+	json_add_boolean banip_installed "$([ -x /etc/init.d/banip ] && echo 1 || echo 0)"
+	json_add_string banip_status "$(jsonfilter -i /var/run/banIP/banIP.runtime.json -e '@.status' 2>/dev/null)"
+	v="$(jsonfilter -i /var/run/banIP/banIP.runtime.json -e '@.element_count' 2>/dev/null)"
+	json_add_int banip_count "${v%% *}"
+	json_add_boolean adblock "$([ "$(uci -q get adblock.global.adb_enabled)" = 1 ] && echo 1 || echo 0)"
+	json_add_boolean adblock_installed "$([ -x /etc/init.d/adblock ] && echo 1 || echo 0)"
+	json_add_string adblock_status "$(jsonfilter -i /var/run/adblock/adblock.runtime.json -e '@.adblock_status' 2>/dev/null)"
+	v="$(jsonfilter -i /var/run/adblock/adblock.runtime.json -e '@.blocked_domains' 2>/dev/null | tr -cd '0-9')"
+	json_add_int adblock_count "${v:-0}"
+	v="$(cat /etc/travel-lists.stamp 2>/dev/null)"
+	json_add_int lists_updated "${v:-0}"
+	json_add_int now "$(date +%s)"
+	json_add_boolean updating "$([ -d /tmp/travel-lists.lock ] && echo 1 || echo 0)"
+	v="$(uci -q show firewall | sed -n "s/^firewall\.\(@zone\[[0-9]*\]\)\.name='wan'$/\1/p" | head -n 1)"
+	json_add_string wan_input "$(uci -q get firewall."$v".input)"
+	json_close_object
+	s="$(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)\.mode='ap'$/\1/p" | head -n 1)"
+	json_add_string wifi_security "$([ "$(uci -q get wireless."$s".encryption)" = sae ] && echo wpa3 || echo mixed)"
 	json_dump
 }
 
@@ -110,7 +132,7 @@ fail() { json_init; json_add_boolean ok 0; json_add_string error "$1"; json_dump
 
 case "$1" in
 list)
-	echo '{"status":{},"scan":{},"qr":{},"join":{"ssid":"s","radio":"s","key":"s","mac":"s"},"forget":{"ssid":"s"},"tunnel":{"on":true},"wifi_set":{"ssid":"s","key":"s","off":"s"},"screen_set":{"brightness":1,"pin":"s"},"reboot":{}}'
+	echo '{"status":{},"scan":{},"qr":{},"join":{"ssid":"s","radio":"s","key":"s","mac":"s"},"forget":{"ssid":"s"},"tunnel":{"on":true},"wifi_set":{"ssid":"s","key":"s","off":"s","security":"s"},"protect_set":{"banip":true,"adblock":true},"lists_update":{},"screen_set":{"brightness":1,"pin":"s"},"reboot":{}}'
 	;;
 call)
 	input="$(cat)"
@@ -178,16 +200,24 @@ call)
 		json_get_var ssid ssid
 		json_get_var key key
 		json_get_var off off
+		json_get_var security security
 		[ -z "$ssid" ] || [ "${#ssid}" -le 32 ] || { fail "Name is too long"; exit 0; }
-		if [ -n "$key" ] && { [ "${#key}" -lt 8 ] || [ "${#key}" -gt 63 ]; }; then
-			fail "Password must be 8 to 63 characters"
+		if [ -n "$key" ] && { [ "${#key}" -lt 12 ] || [ "${#key}" -gt 63 ]; }; then
+			fail "Password must be 12 to 63 characters"
 			exit 0
 		fi
+		case "$security" in ''|wpa3|mixed) ;; *) fail "bad security"; exit 0 ;; esac
 		for s in $(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-iface$/\1/p"); do
 			[ "$(uci -q get wireless."$s".mode)" = ap ] || continue
 			r="$(uci -q get wireless."$s".device)"
 			[ -n "$ssid" ] && uci set wireless."$s".ssid="$ssid"
 			[ -n "$key" ] && uci set wireless."$s".key="$key"
+			# WPA3 only: no WPA2 handshake to capture and crack offline, but
+			# older devices cannot join. Mixed keeps WPA2 for those.
+			case "$security" in
+			wpa3) uci set wireless."$s".encryption='sae'; uci set wireless."$s".ieee80211w='2' ;;
+			mixed) uci set wireless."$s".encryption='sae-mixed'; uci set wireless."$s".ieee80211w='1' ;;
+			esac
 			case " $off " in
 			*" $r "*) uci set wireless."$s".disabled=1 ;;
 			*) uci set wireless."$s".disabled=0 ;;
@@ -212,6 +242,26 @@ call)
 			( umask 077; printf '%s\n' "$pin" > /etc/slate-panel.pin )
 		fi
 		( /etc/init.d/slate-panel restart ) >/dev/null 2>&1 &
+		ok
+		;;
+	protect_set)
+		json_load "$input" 2>/dev/null || { fail "bad request"; exit 0; }
+		json_get_var b banip
+		json_get_var a adblock
+		if [ -n "$b" ] && [ -x /etc/init.d/banip ]; then
+			uci set banip.global.ban_enabled="$([ "$b" = 1 ] && echo 1 || echo 0)"
+			uci commit banip
+			( /etc/init.d/banip restart ) >/dev/null 2>&1 &
+		fi
+		if [ -n "$a" ] && [ -x /etc/init.d/adblock ]; then
+			uci set adblock.global.adb_enabled="$([ "$a" = 1 ] && echo 1 || echo 0)"
+			uci commit adblock
+			( /etc/init.d/adblock restart ) >/dev/null 2>&1 &
+		fi
+		ok
+		;;
+	lists_update)
+		( /usr/libexec/travel-lists now ) >/dev/null 2>&1 &
 		ok
 		;;
 	reboot)
