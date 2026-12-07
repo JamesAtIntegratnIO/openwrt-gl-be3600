@@ -110,29 +110,37 @@ scan() {
 	mv "$tmp" "$SCAN"
 }
 
-# travelmate keeps per-uplink extras (here: macaddr) in its own "uplink" section
-set_mac() {	# radio, ssid, mac ("" removes it)
-	local i=0 u=""
+# travelmate only connects to a station that also has an enabled "uplink"
+# section of its own (matched by device and ssid); per-uplink extras such as
+# macaddr live there too.
+trm_uplink() {	# radio, ssid -> prints "@uplink[N]" if present
+	local i=0
 
 	while uci -q get travelmate.@uplink[$i] >/dev/null; do
 		if [ "$(uci -q get travelmate.@uplink[$i].device)" = "$1" ] &&
 		   [ "$(uci -q get travelmate.@uplink[$i].ssid)" = "$2" ]; then
-			u="@uplink[$i]"
-			break
+			echo "@uplink[$i]"
+			return 0
 		fi
 		i=$((i + 1))
 	done
-	if [ -z "$3" ]; then
-		[ -n "$u" ] && uci -q delete travelmate."$u".macaddr
-	else
-		if [ -z "$u" ]; then
-			uci add travelmate uplink >/dev/null
-			u="@uplink[-1]"
-			uci set travelmate."$u".device="$1"
-			uci set travelmate."$u".ssid="$2"
-			uci set travelmate."$u".enabled='1'
-		fi
+	return 1
+}
+
+set_uplink() {	# radio, ssid, mac ("" removes a stored one)
+	local u
+
+	if ! u="$(trm_uplink "$1" "$2")"; then
+		uci add travelmate uplink >/dev/null
+		u="@uplink[-1]"
+		uci set travelmate."$u".device="$1"
+		uci set travelmate."$u".ssid="$2"
+	fi
+	uci set travelmate."$u".enabled='1'
+	if [ -n "$3" ]; then
 		uci set travelmate."$u".macaddr="$3"
+	else
+		uci -q delete travelmate."$u".macaddr
 	fi
 	uci commit travelmate
 }
@@ -171,7 +179,7 @@ add() {	# radio, key, ssid, [mac]
 		uci -q delete wireless."$s".key
 	fi
 	uci commit wireless
-	set_mac "$radio" "$ssid" "$mac"
+	set_uplink "$radio" "$ssid" "$mac"
 	/etc/init.d/travelmate restart
 }
 
@@ -186,7 +194,11 @@ join)
 	EOT
 	case "$flag" in
 	open) add "$radio" "" "$ssid" ;;
-	saved|inuse) /etc/init.d/travelmate restart ;;
+	saved|inuse)
+		s="$(find_sta "$ssid")" && set_uplink "$(uci -q get wireless."$s".device)" "$ssid" \
+			"$(u="$(trm_uplink "$(uci -q get wireless."$s".device)" "$ssid")" && uci -q get travelmate."$u".macaddr)"
+		/etc/init.d/travelmate restart
+		;;
 	*) exit 1 ;;
 	esac
 	;;
@@ -197,6 +209,10 @@ add)
 	;;
 forget)
 	s="$(find_sta "$2")" || exit 1
+	u="$(trm_uplink "$(uci -q get wireless."$s".device)" "$2")" && {
+		uci delete travelmate."$u"
+		uci commit travelmate
+	}
 	uci delete wireless."$s"
 	uci commit wireless
 	/etc/init.d/travelmate restart
