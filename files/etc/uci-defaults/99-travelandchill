@@ -164,6 +164,7 @@ EOF
 		grep -qxF "$d" /etc/adblock/adblock.allowlist 2>/dev/null || echo "$d" >> /etc/adblock/adblock.allowlist
 	done
 	/etc/init.d/adblock enable
+	[ -x /etc/init.d/travel-lists-boot ] && /etc/init.d/travel-lists-boot enable
 fi
 
 # --- Sites the owner always allows (editable on the travel page, Security) ---
