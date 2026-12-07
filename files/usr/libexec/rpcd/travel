@@ -112,6 +112,26 @@ status() {
 	json_dump
 }
 
+# The little that the start page shows before anyone signs in: the same facts
+# the side screen shows while it is locked. No addresses, no saved networks.
+summary() {
+	local k v
+
+	json_init
+	while IFS='=' read -r k v; do
+		case "$k" in
+		tunnel|uplink|mode) json_add_string "$k" "$v" ;;
+		bars|clients) json_add_int "$k" "$v" ;;
+		esac
+	done <<-EOT
+		$(/usr/libexec/slate-panel-status 2>/dev/null)
+	EOT
+	json_add_string name "$(/usr/libexec/slate-panel-status wifi 2>/dev/null | sed -n 's/^ssid=//p')"
+	json_add_boolean banip "$([ "$(uci -q get banip.global.ban_enabled)" = 1 ] && echo 1 || echo 0)"
+	json_add_boolean adblock "$([ "$(uci -q get adblock.global.adb_enabled)" = 1 ] && echo 1 || echo 0)"
+	json_dump
+}
+
 networks() {
 	local bars flag radio ssid
 
@@ -171,11 +191,14 @@ fail() { json_init; json_add_boolean ok 0; json_add_string error "$1"; json_dump
 
 case "$1" in
 list)
-	echo '{"status":{},"scan":{},"qr":{},"join":{"ssid":"s","radio":"s","key":"s","mac":"s"},"forget":{"ssid":"s"},"tunnel":{"on":true},"wifi_set":{"ssid":"s","key":"s","off":"s","security":"s"},"protect_set":{"banip":true,"adblock":true},"lists_update":{},"allow_list":{},"allow_add":{"site":"s"},"allow_del":{"site":"s"},"screen_set":{"brightness":1,"pin":"s","timeout":1},"reboot":{}}'
+	echo '{"summary":{},"status":{},"scan":{},"qr":{},"join":{"ssid":"s","radio":"s","key":"s","mac":"s"},"forget":{"ssid":"s"},"tunnel":{"on":true},"wifi_set":{"ssid":"s","key":"s","off":"s","security":"s"},"protect_set":{"banip":true,"adblock":true},"lists_update":{},"allow_list":{},"allow_add":{"site":"s"},"allow_del":{"site":"s"},"screen_set":{"brightness":1,"pin":"s","timeout":1},"reboot":{}}'
 	;;
 call)
 	input="$(cat)"
 	case "$2" in
+	summary)
+		summary
+		;;
 	status)
 		status
 		;;
