@@ -65,11 +65,13 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
 
       # Everything that ends up compiled, hashed. files/ is only copied into
-      # the image, and docs and the sync workflow do not affect it.
+      # the image and docs do not affect it. The workflows are left out too, so
+      # fixing a CI step does not cost a full build: after changing how this
+      # workflow configures or compiles the build, run it once with "full".
       - name: Plan
         id: plan
         run: |
-          base=$(git ls-tree -r HEAD | grep -v -P '\t(files/|travel/[^/]*\.md$|README\.md$|\.github/workflows/travel-sync\.yml$)' | sha256sum | cut -c1-24)
+          base=$(git ls-tree -r HEAD | grep -v -P '\t(files/|travel/[^/]*\.md$|README\.md$|\.github/)' | sha256sum | cut -c1-24)
           echo "base=$base" >> "$GITHUB_OUTPUT"
           echo "stamp=$(date -u +%Y.%m.%d)-$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
 
