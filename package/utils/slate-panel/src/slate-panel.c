@@ -70,13 +70,16 @@ struct rgb { uint8_t r, g, b; };
 static const struct rgb C_BLACK = { 0, 0, 0 }, C_WHITE = { 255, 255, 255 },
 	C_INK = { 10, 12, 16 }, C_GREEN = { 64, 196, 112 }, C_AMBER = { 242, 166, 60 },
 	C_RED = { 236, 82, 82 };
-static struct rgb C_BG = { 0, 0, 0 }, C_TEXT = { 240, 242, 245 }, C_DIM = { 132, 140, 154 },
+static struct rgb C_BG = { 0, 0, 0 }, C_TEXT = { 255, 255, 255 }, C_DIM = { 190, 196, 208 },
 	C_CARD = { 30, 33, 40 }, C_CARD_HI = { 58, 63, 75 }, C_BLUE = { 96, 165, 255 },
 	C_WARN = { 242, 166, 60 }, C_OK = { 64, 196, 112 }, C_BAD = { 236, 82, 82 };
+
+static bool card_outline = true;	/* see card() */
 
 /* The panel shows dark colours washed out; a white background reads better */
 static void theme_light(void)
 {
+	card_outline = false;
 	C_BG = (struct rgb){ 255, 255, 255 };
 	C_TEXT = (struct rgb){ 10, 12, 16 };
 	C_DIM = (struct rgb){ 84, 92, 108 };
@@ -218,12 +221,28 @@ static void padlock(int x, int y, const struct rgb *c, const struct rgb *bg)
 	rrect(x, y + 6, 11, 8, 2, c);
 }
 
+/* Neutral card. In the dark theme it is an outline on the background: the
+ * panel lifts dark greys so far that a filled dark card swallows its label.
+ */
+static void card(int x, int y, int w, int h)
+{
+	if (card_outline) {
+		rrect(x, y, w, h, 7, &C_CARD_HI);
+		rrect(x + 1, y + 1, w - 2, h - 2, 6, &C_BG);
+	} else {
+		rrect(x, y, w, h, 7, &C_CARD);
+	}
+}
+
 /* a key or tile: rounded card with up to two centred lines */
 static void tile(int x, int y, int w, int h, const struct rgb *bg,
 		 const struct pf_face *f1, const char *l1, const struct rgb *c1,
 		 const struct pf_face *f2, const char *l2, const struct rgb *c2)
 {
-	rrect(x, y, w, h, 7, bg);
+	if (bg == &C_CARD)
+		card(x, y, w, h);
+	else
+		rrect(x, y, w, h, 7, bg);
 	if (l1 && l2) {
 		int gap = 5, th = f1->ascent + gap + f2->ascent;
 		int top = y + (h - th) / 2;
@@ -513,7 +532,7 @@ static void draw_uplink(struct app *a, int64_t now)
 			fc = &C_BLUE;
 			flag = "open";
 		}
-		rrect(2, y, SIDE_X - 4, ROW_H - 2, 7, &C_CARD);
+		card(2, y, SIDE_X - 4, ROW_H - 2);
 		bars(11, y + 10, n->bars, &C_TEXT);
 		fw = text(&pf_small, 0, 0, flag, NULL);
 		text(&pf_small, SIDE_X - 12 - fw, y + 22, flag, fc);
