@@ -3,7 +3,16 @@
 #   (no args)  tunnel=home|off|down|paused|signin|direct, mode=on|off (the
 #              switch itself), uplink=NAME (empty if none),
 #              bars=0-4 (-1 unless Wi-Fi), clients=N
+#              plus, for the swipe cards: kind=wired|repeater|tether|none,
+#              dev=, wired=0|1 (cable in the WAN port), phone=0|1 (USB tether
+#              device present), exit=NAME, ts=STATE, adblock=0|1,
+#              adblock_status=, adblock_n=N, banip=0|1|-1 (-1 = not installed),
+#              banip_n=N, lists_at=EPOCH, temp=C, slot=a|b, tag=, update=0|1,
+#              clock=0|1 (synced since boot), switch=back|front|,
+#              ap=BANDS|SSID per private SSID, names=a,b,c (lease names of
+#              connected Wi-Fi clients; the panel shows them only unlocked)
 #   wifi       ssid=... and key=... of the first enabled AP on the lan network
+#   wifi-all   band=, ssid=, key= for every enabled AP on the lan network
 
 dbm_bars() {
 	if [ "$1" -ge -55 ]; then echo 4
@@ -12,6 +21,29 @@ dbm_bars() {
 	elif [ "$1" -ge -85 ]; then echo 1
 	else echo 0; fi
 }
+
+# enabled APs on the lan network: "section radio" per line
+lan_aps() {
+	for s in $(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-iface$/\1/p"); do
+		[ "$(uci -q get wireless."$s".mode)" = ap ] || continue
+		[ "$(uci -q get wireless."$s".network)" = lan ] || continue
+		[ "$(uci -q get wireless."$s".disabled)" = 1 ] && continue
+		r="$(uci -q get wireless."$s".device)"
+		[ "$(uci -q get wireless."$r".disabled)" = 1 ] && continue
+		echo "$s $r"
+	done
+}
+
+if [ "$1" = wifi-all ]; then
+	lan_aps | while read -r s r; do
+		key="$(uci -q get wireless."$s".key)"
+		[ -n "$key" ] || continue
+		echo "band=$(uci -q get wireless."$r".band)"
+		echo "ssid=$(uci -q get wireless."$s".ssid)"
+		echo "key=$key"
+	done
+	exit 0
+fi
 
 if [ "$1" = wifi ]; then
 	for s in $(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-iface$/\1/p"); do
@@ -28,6 +60,7 @@ if [ "$1" = wifi ]; then
 fi
 
 mode="$(cat /etc/home-tunnel.state 2>/dev/null)"
+ts_json="$(timeout 3 tailscale status --json 2>/dev/null)"
 trm="$(jsonfilter -i /var/run/travelmate/travelmate.runtime.json -e '@.data.travelmate_status' 2>/dev/null)"
 portal="$(sed -n 's/^state=//p' /tmp/slate-panel.portal 2>/dev/null)"
 case "$trm" in
@@ -49,7 +82,7 @@ elif [ "$mode" = on ] && [ -f /tmp/home-tunnel.portal ]; then
 	tunnel=direct
 elif [ "$mode" = on ]; then
 	# "home" only while the tailnet is up and an exit node is really in use
-	if timeout 3 tailscale status --json 2>/dev/null | grep -q '"ExitNode": *true'; then
+	if echo "$ts_json" | grep -q '"ExitNode": *true'; then
 		tunnel=home
 	else
 		tunnel=down
@@ -96,3 +129,73 @@ if [ -z "$objs" ]; then
 	done
 fi
 echo "clients=$n"
+
+# --- for the swipe cards ---------------------------------------------------
+wan="$(ifstatus wan 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)"
+[ -n "$wan" ] || wan="$(uci -q get network.wan.device)"
+wired=0
+[ -n "$wan" ] && [ "$(cat /sys/class/net/"$wan"/carrier 2>/dev/null)" = 1 ] && wired=1
+phone=0
+[ -d /sys/class/net/usb0 ] && phone=1
+case "$dev" in
+'') kind=none ;;
+"$wdev") kind=repeater ;;
+usb*|wwan*) kind=tether ;;
+*) kind=wired ;;
+esac
+echo "kind=$kind"
+echo "dev=$dev"
+echo "wired=$wired"
+echo "phone=$phone"
+echo "ts=$(echo "$ts_json" | jsonfilter -e '@.BackendState' 2>/dev/null)"
+echo "exit=$(echo "$ts_json" | jsonfilter -e '@.Peer[@.ExitNode=true].HostName' 2>/dev/null | head -n 1)"
+
+if [ -x /etc/init.d/adblock ]; then
+	echo "adblock=$([ "$(uci -q get adblock.global.adb_enabled)" = 1 ] && echo 1 || echo 0)"
+	echo "adblock_status=$(jsonfilter -i /var/run/adblock/adblock.runtime.json -e '@.adblock_status' 2>/dev/null)"
+	echo "adblock_n=$(jsonfilter -i /var/run/adblock/adblock.runtime.json -e '@.blocked_domains' 2>/dev/null | tr -cd '0-9')"
+else
+	echo "adblock=-1"
+fi
+if [ -x /etc/init.d/banip ]; then
+	echo "banip=$([ "$(uci -q get banip.global.ban_enabled)" = 1 ] && echo 1 || echo 0)"
+	v="$(jsonfilter -i /var/run/banIP/banIP.runtime.json -e '@.element_count' 2>/dev/null)"
+	echo "banip_n=$(echo "${v%%(*}" | tr -cd '0-9')"
+else
+	echo "banip=-1"
+fi
+echo "lists_at=$(cat /etc/travel-lists.stamp 2>/dev/null)"
+
+t="$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)"
+echo "temp=$(( ${t:-0} / 1000 ))"
+slot=
+for arg in $(cat /proc/cmdline); do
+	case "$arg" in
+	root=/dev/ubiblock0_1) slot=a ;;
+	root=/dev/ubiblock0_4) slot=b ;;
+	esac
+done
+echo "slot=$slot"
+echo "tag=$(sed -n 's/^tag=//p' /etc/travel-release 2>/dev/null | head -n 1)"
+echo "update=$(grep -qx 'phase=available' /tmp/travel-update/state 2>/dev/null && echo 1 || echo 0)"
+echo "clock=$([ -f /tmp/slate-panel.ntp ] && echo 1 || echo 0)"
+echo "switch=$(sed -n 's/^position=//p' /tmp/slate-panel.switch 2>/dev/null)"
+
+# one line per private SSID with the bands it is on (no keys here)
+lan_aps | while read -r s r; do
+	echo "$(uci -q get wireless."$s".ssid)|$(uci -q get wireless."$r".band)"
+done | awk -F'|' '{ i = index($0, "|"); ss = substr($0, 1, length($0) - length($NF) - 1)
+	if (!(ss in b)) { o[n++] = ss; b[ss] = $NF } else b[ss] = b[ss] "," $NF }
+	END { for (i = 0; i < n; i++) print "ap=" b[o[i]] "|" o[i] }'
+
+# names of connected Wi-Fi clients, from the DHCP leases
+macs=""
+for o in $objs; do
+	macs="$macs $(ubus call "$o" get_clients 2>/dev/null | grep -o '"[0-9a-f:]\{17\}"' | tr -d '"')"
+done
+names=""
+for m in $macs; do
+	nm="$(awk -v m="$m" '$2 == m && $4 != "*" {print $4; exit}' /tmp/dhcp.leases 2>/dev/null)"
+	names="$names${names:+,}${nm:-unnamed}"
+done
+echo "names=$names"

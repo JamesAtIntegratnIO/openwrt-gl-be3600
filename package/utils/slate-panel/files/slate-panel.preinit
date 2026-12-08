@@ -1,0 +1,8 @@
+# Our splash on the side screen as early as Linux can draw it: U-Boot (which
+# we never touch) shows its own logo until the kernel's panel driver resets
+# the screen; this replaces the dark gap that follows.
+slate_panel_splash() {
+	[ -x /usr/bin/slate-panel ] && [ -e /dev/fb0 ] && /usr/bin/slate-panel -S boot >/dev/null 2>&1
+}
+
+boot_hook_add preinit_main slate_panel_splash

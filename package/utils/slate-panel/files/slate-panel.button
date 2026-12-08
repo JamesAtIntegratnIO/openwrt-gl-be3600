@@ -1,0 +1,53 @@
+#!/bin/sh
+# Side slide switch of the Slate 7 (GPIO35, BTN_0, TYPE=switch).
+# The driver reports "pressed" in the back position, "released" in front.
+#
+#   uci slate-panel.main.switch      tunnel (default) | adblock | touch | none
+#   uci slate-panel.main.switch_on   back (default) | front: the "on" position
+#
+# tunnel   on = home tunnel on, off = off (same as the screen's button)
+# adblock  on = ad blocking on, off = off
+# touch    on = touch screen ignored ("pocket mode"), off = normal
+#
+# The driver also reports the position once while the router boots. That
+# report only records the position (and applies "touch"); it does not flip
+# the tunnel or ad blocking behind the owner's back on every boot.
+
+OUT=/tmp/slate-panel.switch
+[ "$BUTTON" = BTN_0 ] || return 0 2>/dev/null || exit 0
+
+if [ "$ACTION" = pressed ]; then pos=back; else pos=front; fi
+act="$(uci -q get slate-panel.main.switch)"
+want="$(uci -q get slate-panel.main.switch_on)"
+on=0
+[ "$pos" = "${want:-back}" ] && on=1
+onoff() { [ "$on" = 1 ] && echo on || echo off; }
+read -r up _ < /proc/uptime
+up="${up%%.*}"
+
+msg=
+touch=1
+case "${act:-tunnel}" in
+tunnel)
+	if [ "$up" -ge 90 ]; then
+		msg="Side switch: tunnel $(onoff)"
+		( /usr/bin/home-tunnel "$(onoff)" ) >/dev/null 2>&1 &
+	fi
+	;;
+adblock)
+	if [ "$up" -ge 90 ] && [ -x /etc/init.d/adblock ]; then
+		msg="Side switch: Ad blocking $(onoff)"
+		uci set adblock.global.adb_enabled="$on"
+		uci commit adblock
+		( /etc/init.d/adblock restart ) >/dev/null 2>&1 &
+	fi
+	;;
+touch)
+	[ "$on" = 1 ] && touch=0
+	[ "$up" -ge 90 ] && msg="Side switch: touch $([ "$on" = 1 ] && echo off || echo on)"
+	;;
+esac
+
+printf 'position=%s\nmsg=%s\ntouch=%s\n' "$pos" "$msg" "$touch" > "$OUT.tmp" && mv "$OUT.tmp" "$OUT"
+logger -t slate-switch "$pos (${act:-tunnel}${msg:+: $msg})"
+return 0 2>/dev/null || exit 0
