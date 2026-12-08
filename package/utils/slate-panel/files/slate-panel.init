@@ -36,6 +36,12 @@ service_triggers() {
 	procd_add_reload_trigger slate-panel
 }
 
+# on shutdown or reboot: leave "Restarting" on the screen, not a blank panel
+shutdown() {
+	stop
+	[ -x "$PROG" ] && "$PROG" -S stop -r "$(uci -q get slate-panel.main.rotation || echo 0)" >/dev/null 2>&1
+}
+
 reload_service() {
 	stop
 	start

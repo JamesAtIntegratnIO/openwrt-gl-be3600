@@ -1,0 +1,5 @@
+#!/bin/sh
+# ntpd set the clock: the side screen may show the time now (no RTC battery).
+case "$ACTION" in
+step|stratum|periodic) touch /tmp/slate-panel.ntp ;;
+esac
