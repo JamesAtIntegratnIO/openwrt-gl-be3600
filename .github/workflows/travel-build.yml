@@ -251,8 +251,19 @@ jobs:
           CCACHE_MAXSIZE: 5G
         run: |
           start=$(date +%s)
-          make -j$(nproc) EXTRA_IMAGE_NAME=travel \
-            || make -j1 V=s EXTRA_IMAGE_NAME=travel
+          # A parallel failure is often a race (2026-12-08: tools/liblzo, which
+          # CONFIG_SDK adds, failed at -j and the -j1 V=s fallback then took
+          # 3 h). Show the failing package's log, retry in parallel once, and
+          # only then go serial and verbose.
+          show_failed() {
+            grep -rlE 'Error [0-9]+|error:' logs 2>/dev/null | head -n 3 | while read -r f; do
+              echo "::group::$f"; tail -n 60 "$f"; echo "::endgroup::"
+            done
+          }
+          make -j$(nproc) BUILD_LOG=1 EXTRA_IMAGE_NAME=travel \
+            || { show_failed; echo "::warning::parallel build failed once; retrying in parallel"
+                 make -j$(nproc) BUILD_LOG=1 EXTRA_IMAGE_NAME=travel; } \
+            || { show_failed; make -j1 V=s EXTRA_IMAGE_NAME=travel; }
           echo "BIN=bin/targets/qualcommbe/ipq53xx" >> "$GITHUB_ENV"
           {
             echo "### Full build"
