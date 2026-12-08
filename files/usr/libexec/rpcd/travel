@@ -146,7 +146,7 @@ update_status() {
 	json_init
 	while IFS='=' read -r k v; do
 		case "$k" in
-		built|checked|last_at) json_add_int "$k" "${v:-0}" ;;
+		built|remote_built|checked|last_at) json_add_int "$k" "${v:-0}" ;;
 		key|at_home|pending) json_add_boolean "$k" "${v:-0}" ;;
 		?*) json_add_string "$k" "$v" ;;
 		esac
