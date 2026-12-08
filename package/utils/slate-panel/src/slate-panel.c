@@ -67,6 +67,7 @@
 #define STATUS_FILE	"/tmp/slate-panel.status"
 #define PIN_FILE	"/etc/slate-panel.pin"
 #define TUNNEL_CMD	"/usr/bin/home-tunnel"
+#define UPDATE_CMD	"/usr/libexec/travel-update"
 #define UPLINK_HELPER	"/usr/libexec/slate-panel-uplink"
 #define SCAN_FILE	"/tmp/slate-panel.scan"
 #define SWITCH_FILE	"/tmp/slate-panel.switch"
@@ -470,8 +471,8 @@ static void icon(enum icon ic, float cx, float cy, float size, float w, const st
 
 enum screen { S_CARDS, S_PIN, S_UPLINK, S_SHEET, S_CONFIRM, S_BUSY };
 enum card { K_OVERVIEW, K_TUNNEL, K_INTERNET, K_CONNECT, K_WIFI, K_ADBLOCK, K_BANIP,
-	    K_DEVICES, K_SYSTEM };
-enum act { A_NONE, A_TUNNEL, A_SCAN, A_REVEAL, A_ADBLOCK, A_BANIP, A_RESTART };
+	    K_DEVICES, K_SYSTEM, K_FIRMWARE };
+enum act { A_NONE, A_TUNNEL, A_SCAN, A_REVEAL, A_ADBLOCK, A_BANIP, A_RESTART, A_UPGRADE };
 
 #define MAX_AP 3
 struct ap {
@@ -497,6 +498,7 @@ struct status {
 	long adblock_n, banip_n, lists_at;
 	int temp;
 	char slot[4], tag[48], sw[8];
+	char uphase[16], upto[48];	/* travel-update phase and offered release */
 	char names[200];
 	int nap;
 	struct ap ap[MAX_AP];
@@ -541,6 +543,7 @@ struct app {
 	int64_t next_status;
 	pid_t status_pid, busy_pid, scan_pid;
 	char busy_msg[40];
+	enum act confirm;	/* what S_CONFIRM asks about */
 	struct net nets[MAX_NETS];
 	int nnet, page;
 	bool dimmed;		/* backlight off after the idle timeout */
@@ -654,6 +657,8 @@ static void read_status(struct app *a)
 		else if (!strcmp(ln, "slot")) SET(slot);
 		else if (!strcmp(ln, "tag")) SET(tag);
 		else if (!strcmp(ln, "update")) st->update = atoi(v);
+		else if (!strcmp(ln, "update_phase")) SET(uphase);
+		else if (!strcmp(ln, "update_to")) SET(upto);
 		else if (!strcmp(ln, "clock")) st->clock = atoi(v);
 		else if (!strcmp(ln, "switch")) SET(sw);
 		else if (!strcmp(ln, "names")) SET(names);
@@ -943,6 +948,8 @@ static void build_cards(struct app *a)
 		a->cards[n++] = (struct cardref){ K_BANIP, 0 };
 	a->cards[n++] = (struct cardref){ K_DEVICES, 0 };
 	a->cards[n++] = (struct cardref){ K_SYSTEM, 0 };
+	if (a->st.tag[0])
+		a->cards[n++] = (struct cardref){ K_FIRMWARE, 0 };
 	a->ncards = n;
 	if (a->card >= n)
 		a->card = n - 1;
@@ -1010,6 +1017,24 @@ static int verdict(int x, int base, const char *word, const struct rgb *wc, cons
 	return x;
 }
 
+/* musl takes the zone from TZ, else /etc/TZ (written from uci system.timezone) */
+static bool zone_is_utc(void)
+{
+	const char *tz = getenv("TZ");
+	char b[32] = "";
+	FILE *f;
+
+	if (tz && *tz)
+		snprintf(b, sizeof(b), "%s", tz);
+	else if ((f = fopen("/etc/TZ", "r"))) {
+		if (!fgets(b, sizeof(b), f))
+			b[0] = 0;
+		fclose(f);
+	}
+	b[strcspn(b, "\r\n")] = 0;
+	return !b[0] || !strcmp(b, "UTC") || !strcmp(b, "UTC0") || !strcmp(b, "GMT0");
+}
+
 static void draw_overview(struct app *a)
 {
 	const struct status *st = &a->st;
@@ -1022,9 +1047,11 @@ static void draw_overview(struct app *a)
 	localtime_r(&t, &tm);
 	strftime(b, sizeof(b), "%H:%M", &tm);
 	text(&pf_clock, 9, 31, b, st->clock ? &T.text : &T.faint);
-	if (st->clock)
+	if (st->clock) {
 		strftime(b, sizeof(b), "%a %e %b", &tm);
-	else
+		if (zone_is_utc())	/* nobody set a time zone: say so */
+			snprintf(b + strlen(b), sizeof(b) - strlen(b), "  UTC");
+	} else
 		snprintf(b, sizeof(b), "clock not set");
 	text(&pf_small, 11, 45, b, &T.dim);
 
@@ -1087,7 +1114,7 @@ static void draw_overview(struct app *a)
 static void draw_tunnel(struct app *a)
 {
 	const struct status *st = &a->st;
-	const char *word = "Off", *rest = NULL, *note = "Traffic goes out the local network";
+	const char *word = "Off", *rest = NULL, *note = "Traffic goes out directly";
 	const struct rgb *wc = &T.said;
 	char b[80];
 
@@ -1270,7 +1297,9 @@ static void draw_wifi(struct app *a, int idx)
 	bands_label(b, sizeof(b), ap->bands);
 	text(&pf_label, x, 17, "WI-FI", &T.dim);
 	text(&pf_mono, text(&pf_label, x, 17, "WI-FI", NULL) + 8, 17, b, &T.dim);
-	text_fit(&pf_title, x, 39, ap->ssid, W - 8 - x, &T.text);
+	/* a long name drops to the body size before it is cut */
+	text_fit(text_w(&pf_title, ap->ssid) <= W - 8 - x ? &pf_title : &pf_body, x, 39, ap->ssid,
+		 W - 8 - x, &T.text);
 	if (a->unlocked && ap->key[0]) {
 		text_fit(&pf_mono, x, 58, ap->key, W - 8 - x, &T.said);
 	} else {
@@ -1378,25 +1407,53 @@ static void draw_system(struct app *a)
 	text(&pf_mono, x + 6, BASE2, "C", &T.said);
 
 	fmt_uptime(up, sizeof(up));
-	if (st->update) {
-		verdict(TX, BASE3, "Update available", &T.text, "see the Travel page", W - 10);
-	} else {
-		x = text(&pf_label, TX, BASE3, "UP", &T.dim);
-		x = text(&pf_mono, x + 4, BASE3, up, &T.said) + 10;
-		if (st->slot[0]) {
-			snprintf(b, sizeof(b), "%c", st->slot[0] - 'a' + 'A');
-			x = text(&pf_label, x, BASE3, "SLOT", &T.dim);
-			x = text(&pf_mono, x + 4, BASE3, b, &T.said) + 10;
-		}
-		if (st->tag[0]) {
-			/* travel-2026.12.07-afd12e3 -> 12.07-afd12e3 */
-			const char *t = st->tag;
-
-			if (!strncmp(t, "travel-", 7) && strlen(t) > 12)
-				t += 12;
-			text_fit(&pf_mono, x, BASE3, t, W - 8 - x, &T.faint);
-		}
+	x = text(&pf_label, TX, BASE3, "UP", &T.dim);
+	x = text(&pf_mono, x + 4, BASE3, up, &T.said) + 10;
+	if (st->slot[0]) {
+		snprintf(b, sizeof(b), "%c", st->slot[0] - 'a' + 'A');
+		x = text(&pf_label, x, BASE3, "SLOT", &T.dim);
+		text(&pf_mono, x + 4, BASE3, b, &T.said);
 	}
+}
+
+/* travel-2026.12.07-afd12e3 -> 12.07-afd12e3 */
+static const char *short_tag(const char *t)
+{
+	if (!strncmp(t, "travel-", 7) && strlen(t) > 12)
+		return t + 12;
+	return t;
+}
+
+static bool upgrade_ready(const struct status *st)
+{
+	return !strcmp(st->uphase, "available") || !strcmp(st->uphase, "verified");
+}
+
+static void draw_firmware(struct app *a)
+{
+	const struct status *st = &a->st;
+	const char *ph = st->uphase;
+	int x;
+
+	frame(IC_UP);
+	text(&pf_title, TX, BASE1, "Firmware", &T.text);
+	x = text(&pf_label, TX, BASE2, "ON", &T.dim);
+	x = text_fit(&pf_mono, x + 4, BASE2, short_tag(st->tag), TX_END - x - 4, &T.said);
+	if (upgrade_ready(st))
+		verdict(TX, BASE3, "Upgrade", &T.warn, short_tag(st->upto), TX_END);
+	else if (!strcmp(ph, "downloading"))
+		verdict(TX, BASE3, "Fetching", &T.dim, short_tag(st->upto), TX_END);
+	else if (!strcmp(ph, "installing"))
+		verdict(TX, BASE3, "Installing", &T.warn, "restarts soon", TX_END);
+	else if (!strcmp(ph, "current"))
+		verdict(TX, BASE3, "Up to date", &T.ok, NULL, TX_END);
+	else if (!strcmp(ph, "other"))
+		verdict(TX, BASE3, "No upgrade yet", &T.said, NULL, TX_END);
+	else if (!strcmp(ph, "error"))
+		verdict(TX, BASE3, "Check failed", &T.bad, NULL, TX_END);
+	else
+		verdict(TX, BASE3, "Not checked", &T.dim, "tap to check", TX_END);
+	button(upgrade_ready(st) ? IC_DOWN : IC_RESTART, false);
 }
 
 static void draw_card(struct app *a, int i)
@@ -1413,6 +1470,7 @@ static void draw_card(struct app *a, int i)
 	case K_BANIP: draw_block(a, false); break;
 	case K_DEVICES: draw_devices(a); break;
 	case K_SYSTEM: draw_system(a); break;
+	case K_FIRMWARE: draw_firmware(a); break;
 	}
 }
 
@@ -1565,13 +1623,18 @@ static void draw_sheet(struct app *a, int64_t now)
 	}
 }
 
-static void draw_confirm(void)
+static void draw_confirm(struct app *a)
 {
-	text_centered(&pf_body, 0, W, 24, "Restart the router?", &T.text);
+	bool up = a->confirm == A_UPGRADE;
+	char b[64];
+
+	if (up)
+		snprintf(b, sizeof(b), "Upgrade to %.40s?", short_tag(a->st.upto));
+	text_centered(&pf_body, 0, W, 24, up ? b : "Restart the router?", &T.text);
 	key(8, 36, 128, 34, false);
 	text_centered(&pf_small, 8, 128, 57, "Cancel", &T.said);
 	key(148, 36, 128, 34, true);
-	text_centered(&pf_small, 148, 128, 57, "Restart", &T.text);
+	text_centered(&pf_small, 148, 128, 57, up ? "Upgrade" : "Restart", &T.text);
 }
 
 static void draw_busy(struct app *a, int64_t now)
@@ -1633,7 +1696,7 @@ static void draw(struct app *a, int64_t now)
 	case S_PIN: draw_pin(a); break;
 	case S_UPLINK: draw_uplink(a, now); break;
 	case S_SHEET: draw_sheet(a, now); break;
-	case S_CONFIRM: draw_confirm(); break;
+	case S_CONFIRM: draw_confirm(a); break;
 	case S_BUSY: draw_busy(a, now); break;
 	}
 }
@@ -1725,6 +1788,8 @@ static void run(struct app *a, enum act act, int64_t now)
 		notice(a, on ? "Threat blocking off" : "Threat blocking on, loading lists", NULL, now, 3000);
 		break;
 	case A_RESTART:
+	case A_UPGRADE:
+		a->confirm = act;
 		a->screen = S_CONFIRM;
 		break;
 	}
@@ -1838,6 +1903,18 @@ static void tap_card(struct app *a, int x, int y, int64_t now)
 		break;
 	case K_SYSTEM:
 		break;
+	case K_FIRMWARE:
+		if (upgrade_ready(&a->st)) {
+			need_pin(a, A_UPGRADE, now);
+		} else if (!strcmp(a->st.uphase, "downloading") || !strcmp(a->st.uphase, "installing")) {
+			break;
+		} else {
+			/* a check changes nothing, so no PIN */
+			spawn_bg(UPDATE_CMD " check >/dev/null 2>&1");
+			notice(a, "Checking for an upgrade", NULL, now, 2500);
+			a->next_status = now + 4000;
+		}
+		break;
 	}
 }
 
@@ -1922,7 +1999,14 @@ static void tap(struct app *a, int x, int y, int64_t now)
 		break;
 	}
 	case S_CONFIRM:
-		if (y >= 30 && x >= 140) {
+		if (y >= 30 && x >= 140 && a->confirm == A_UPGRADE) {
+			/* the same steps as the Travel page: signature, checksum and
+			 * "contains this build" are checked before anything is written */
+			spawn_bg("(" UPDATE_CMD " fetch && sleep 2 && " UPDATE_CMD " install) >/dev/null 2>&1");
+			snprintf(a->st.uphase, sizeof(a->st.uphase), "downloading");
+			notice(a, "Downloading. The router restarts by itself", NULL, now, 4000);
+			a->screen = S_CARDS;
+		} else if (y >= 30 && x >= 140) {
 			snprintf(a->busy_msg, sizeof(a->busy_msg), "Restarting");
 			a->busy_pid = spawn("sleep 1; reboot");
 			a->screen = S_BUSY;
@@ -2263,7 +2347,9 @@ static int render_test(const char *prefix)
 	snprintf(st->exitn, sizeof(st->exitn), "home-exit");
 	snprintf(st->adblock_status, sizeof(st->adblock_status), "enabled");
 	snprintf(st->slot, sizeof(st->slot), "b");
-	snprintf(st->tag, sizeof(st->tag), "travel-2026.12.07-afd12e3");
+	snprintf(st->tag, sizeof(st->tag), "travel-2026.12.08-365ba3d");
+	snprintf(st->uphase, sizeof(st->uphase), "available");
+	snprintf(st->upto, sizeof(st->upto), "travel-2026.12.08-b299863");
 	snprintf(st->names, sizeof(st->names), "MacBook-Pro,iPhone,Kindle");
 	st->bars = 3;
 	st->want_on = true;
@@ -2297,6 +2383,23 @@ static int render_test(const char *prefix)
 	a.card = card_index(&a, K_DEVICES);
 	draw(&a, 0); write_ppm(prefix, "devices-unlocked");
 	a.unlocked = false;
+	{
+		static const char *ph[] = { "current", "other", "downloading", "error", "" };
+
+		a.card = card_index(&a, K_FIRMWARE);
+		for (unsigned k = 0; k < sizeof(ph) / sizeof(*ph); k++) {
+			snprintf(st->uphase, sizeof(st->uphase), "%s", ph[k]);
+			draw(&a, 0);
+			snprintf(name, sizeof(name), "firmware-%s", ph[k][0] ? ph[k] : "unchecked");
+			write_ppm(prefix, name);
+		}
+		snprintf(st->uphase, sizeof(st->uphase), "available");
+	}
+	/* a long SSID */
+	snprintf(st->ap[0].ssid, sizeof(st->ap[0].ssid), "BandwidthAndChill");
+	a.card = card_index(&a, K_WIFI);
+	draw(&a, 0); write_ppm(prefix, "wifi-long");
+	snprintf(st->ap[0].ssid, sizeof(st->ap[0].ssid), "TravelAndChill");
 
 	/* tunnel states */
 	static const char *states[] = { "off", "down", "paused", "signin", "direct" };
@@ -2355,6 +2458,9 @@ static int render_test(const char *prefix)
 	draw(&a, 0); write_ppm(prefix, "sheet");
 	a.screen = S_CONFIRM;
 	draw(&a, 0); write_ppm(prefix, "confirm");
+	a.confirm = A_UPGRADE;
+	draw(&a, 0); write_ppm(prefix, "confirm-upgrade");
+	a.confirm = A_NONE;
 	a.screen = S_BUSY;
 	snprintf(a.busy_msg, sizeof(a.busy_msg), "Connecting home");
 	draw(&a, 0); write_ppm(prefix, "busy");
