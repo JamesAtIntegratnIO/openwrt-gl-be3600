@@ -90,6 +90,9 @@ uci -q delete dhcp.@dnsmasq[0].interface
 uci -q add_list dhcp.@dnsmasq[0].interface='lan'
 # serial console asks for the root password
 uci -q set system.@system[0].ttylogin='1'
+# busybox crond logs every job start at err level; with a job every minute
+# that buries real errors. 9 keeps warnings and errors only.
+uci -q set system.@system[0].cronloglevel='9'
 # leftovers from older builds of this image
 for c in tunnel_on tunnel_off tunnel_status; do uci -q delete luci."$c"; done
 for svc in samba4 wsdd2 avahi-daemon; do
