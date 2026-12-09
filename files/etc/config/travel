@@ -2,3 +2,17 @@
 # home: the uplink names that count as home; set from the page.
 config update 'update'
 	option auto 'off'
+
+# Home tunnel extras (travel page, Security; /usr/libexec/travel-net).
+# killswitch: while the tunnel is on, devices may only leave through it.
+# bypass: hardware addresses of devices that skip the tunnel.
+config tunnel 'tunnel'
+	option killswitch '1'
+
+# Encrypted DNS whenever the tunnel is not carrying DNS (home-tunnel).
+config dns 'dns'
+	option encrypted '1'
+
+# Smooth calls on slow uplinks (/usr/libexec/travel-sqm); on after a measurement.
+config sqm 'sqm'
+	option enabled '0'

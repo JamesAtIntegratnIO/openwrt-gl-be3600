@@ -1,0 +1,132 @@
+#!/bin/sh
+# travel-sqm: smooth out video calls and games on slow or busy uplinks.
+# Hotel and phone links buffer a lot: one big upload or download and every
+# call stutters ("bufferbloat"). SQM (cake) shapes the uplink a little below
+# its real speed so the queue stays in the router, where cake keeps it short
+# and fair. cake needs the speed, and every hotel is different, so:
+#   travel-sqm measure   speed-test the uplink in use (about 35 MB, through
+#                        speed.cloudflare.com, on the uplink itself, not the
+#                        tunnel), remember 85 % of it for this network, apply
+#   travel-sqm apply     shape the uplink in use if it was measured before,
+#                        else shape nothing (run on every uplink change)
+#   travel-sqm status    key=value lines for the travel page
+# On/off: uci travel.sqm.enabled (default 0). Measured speeds are kept per
+# network in /etc/travel-sqm.rates ("down_kbit up_kbit network").
+
+RATES=/etc/travel-sqm.rates
+STATE=/tmp/travel-sqm.state
+
+dev_now() {
+	ip -4 route show default 2>/dev/null | awk '$0 !~ /tailscale/ {for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}'
+}
+
+# a name for the network behind DEV: its Wi-Fi name, "phone", or the cable's gateway
+net_key() {
+	local dev="$1" ssid tdev gw
+	ssid="$(iwinfo "$dev" info 2>/dev/null | sed -n 's/.*ESSID: "\(.*\)"$/\1/p')"
+	[ -n "$ssid" ] && { echo "wifi:$ssid"; return; }
+	tdev="$(ifstatus tether 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)"
+	[ "$dev" = "$tdev" ] && { echo "phone"; return; }
+	gw="$(ip -4 route show default dev "$dev" 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "via") {print $(i + 1); exit}}')"
+	echo "wired:$gw"
+}
+
+rates_for() {	# key -> "down up"
+	awk -v k="$1" '{ p = index($0, " "); r2 = substr($0, p + 1); q = index(r2, " ")
+		if (substr(r2, q + 1) == k) r = $1 " " $2 } END { if (r != "") print r }' "$RATES" 2>/dev/null
+}
+
+put_state() {	# phase [error]
+	printf 'phase=%s\nerror=%s\nat=%s\n' "$1" "$2" "$(date +%s)" > "$STATE"
+}
+
+sqm_set() {	# enabled dev down up
+	uci -q get sqm.travel >/dev/null || {
+		uci set sqm.travel=queue
+		uci set sqm.travel.qdisc='cake'
+		uci set sqm.travel.script='piece_of_cake.qos'
+		uci set sqm.travel.linklayer='none'
+	}
+	if [ "$(uci -q get sqm.travel.enabled)" = "$1" ] && [ "$(uci -q get sqm.travel.interface)" = "$2" ] &&
+		[ "$(uci -q get sqm.travel.download)" = "$3" ] && [ "$(uci -q get sqm.travel.upload)" = "$4" ]; then
+		return 0
+	fi
+	uci set sqm.travel.enabled="$1"
+	[ -n "$2" ] && uci set sqm.travel.interface="$2"
+	[ -n "$3" ] && uci set sqm.travel.download="$3"
+	[ -n "$4" ] && uci set sqm.travel.upload="$4"
+	uci commit sqm
+	/etc/init.d/sqm restart >/dev/null 2>&1
+}
+
+apply() {
+	local dev r
+	[ -f /etc/config/sqm ] || return 0
+	dev="$(dev_now)"
+	if [ "$(uci -q get travel.sqm.enabled)" != 1 ] || [ -z "$dev" ]; then
+		sqm_set 0
+		return 0
+	fi
+	r="$(rates_for "$(net_key "$dev")")"
+	if [ -z "$r" ]; then
+		sqm_set 0
+		return 0
+	fi
+	set -- $r
+	sqm_set 1 "$dev" "$1" "$2"
+}
+
+measure() {
+	local dev key down up tmp
+	dev="$(dev_now)"
+	[ -n "$dev" ] || { put_state error "not connected"; return 1; }
+	key="$(net_key "$dev")"
+	put_state measuring
+	# measure the raw link: shaping off while testing
+	[ -f /etc/config/sqm ] && sqm_set 0
+	down="$(curl -s -m 20 --interface "$dev" -o /dev/null -w '%{speed_download}' \
+		'https://speed.cloudflare.com/__down?bytes=25000000' 2>/dev/null)"
+	up="$(head -c 10000000 /dev/zero | curl -s -m 20 --interface "$dev" -X POST --data-binary @- \
+		-o /dev/null -w '%{speed_upload}' 'https://speed.cloudflare.com/__up' 2>/dev/null)"
+	down="${down%%.*}"; up="${up%%.*}"
+	case "$down$up" in ''|*[!0-9]*) put_state error "speed test failed"; apply; return 1 ;; esac
+	[ "$down" -gt 10000 ] && [ "$up" -gt 10000 ] || { put_state error "speed test failed"; apply; return 1; }
+	# bytes/s -> kbit/s, 85 %
+	down=$((down * 8 * 85 / 100000)); up=$((up * 8 * 85 / 100000))
+	tmp="$RATES.$$"
+	awk -v k="$key" '{ p = index($0, " "); r2 = substr($0, p + 1); q = index(r2, " ")
+		if (substr(r2, q + 1) != k) print }' "$RATES" 2>/dev/null > "$tmp"
+	echo "$down $up $key" >> "$tmp"
+	mv "$tmp" "$RATES"
+	logger -t travel-sqm "measured $key: shaping to $down down / $up up kbit/s"
+	uci -q get travel.sqm >/dev/null || uci set travel.sqm=sqm
+	uci set travel.sqm.enabled=1
+	uci commit travel
+	put_state "done"
+	apply
+}
+
+status() {
+	local dev key r
+	dev="$(dev_now)"
+	key="$([ -n "$dev" ] && net_key "$dev")"
+	r="$([ -n "$key" ] && rates_for "$key")"
+	echo "enabled=$(uci -q get travel.sqm.enabled || echo 0)"
+	echo "installed=$([ -f /etc/config/sqm ] && echo 1 || echo 0)"
+	echo "network=$key"
+	echo "down=${r%% *}"
+	echo "up=${r##* }"
+	echo "active=$([ "$(uci -q get sqm.travel.enabled)" = 1 ] && echo 1 || echo 0)"
+	cat "$STATE" 2>/dev/null
+}
+
+case "$1" in
+apply) apply ;;
+measure)
+	mkdir /tmp/travel-sqm.lock 2>/dev/null || exit 0
+	trap 'rmdir /tmp/travel-sqm.lock' EXIT
+	measure
+	;;
+status) status ;;
+*) echo "usage: travel-sqm apply|measure|status" >&2; exit 2 ;;
+esac

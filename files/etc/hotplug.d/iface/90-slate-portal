@@ -1,7 +1,20 @@
 #!/bin/sh
-# Check for a hotel sign-in page as soon as the Wi-Fi uplink comes up or goes.
-[ "$INTERFACE" = "$(uci -q get travelmate.global.trm_iface || echo trm_wwan)" ] || exit 0
+# An uplink (cable, phone, hotel Wi-Fi) came up or went: pick the uplink that
+# works, look for a hotel sign-in page on it, let the tunnel guard react, and
+# move the SQM shaper to it.
+trm="$(uci -q get travelmate.global.trm_iface || echo trm_wwan)"
+case "$INTERFACE" in
+wan|tether|"$trm") ;;
+*) exit 0 ;;
+esac
 case "$ACTION" in
-ifup) ( sleep 3; /usr/libexec/slate-panel-portal; /usr/bin/home-tunnel guard ) >/dev/null 2>&1 & ;;
-ifdown) /usr/libexec/slate-panel-portal >/dev/null 2>&1 ;;
+ifup|ifdown)
+	(
+		[ "$ACTION" = ifup ] && sleep 3
+		/usr/libexec/travel-uplinks
+		/usr/libexec/slate-panel-portal
+		/usr/bin/home-tunnel guard
+		[ -x /usr/libexec/travel-sqm ] && /usr/libexec/travel-sqm apply
+	) >/dev/null 2>&1 &
+	;;
 esac

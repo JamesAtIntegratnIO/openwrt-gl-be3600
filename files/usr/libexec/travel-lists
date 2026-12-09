@@ -3,7 +3,7 @@
 # really works (a travel router is often off at night, or stuck behind a hotel
 # sign-in page, so a fixed-time cron job would mostly miss).
 #   travel-lists          refresh if the lists are older than a day
-#   travel-lists now      refresh regardless of age
+#   travel-lists now      refresh regardless of age (and of a phone uplink)
 STAMP=/etc/travel-lists.stamp
 LOCK=/tmp/travel-lists.lock
 
@@ -13,6 +13,12 @@ last="$(cat "$STAMP" 2>/dev/null)"
 case "$last" in ''|*[!0-9]*) last=0 ;; esac
 if [ "$1" != now ] && [ "$last" -le "$now" ] && [ $((now - last)) -lt 86400 ]; then
 	exit 0
+fi
+# not over a phone's data plan (USB tether); `now` still does it
+if [ "$1" != now ]; then
+	dev="$(ip -4 route show default 2>/dev/null | awk '$0 !~ /tailscale/ {for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')"
+	tdev="$(ifstatus tether 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)"
+	[ -n "$dev" ] && [ "$dev" = "$tdev" ] && exit 0
 fi
 # real internet, not a sign-in page
 [ "$(curl -s -m 8 http://detectportal.firefox.com/success.txt 2>/dev/null)" = success ] || exit 0

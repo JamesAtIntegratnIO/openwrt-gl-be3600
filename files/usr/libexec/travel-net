@@ -1,0 +1,102 @@
+#!/bin/sh
+# travel-net: the traffic rules that depend on the home tunnel's state.
+# Rebuilt from scratch on every run (one atomic nft transaction), and only
+# when something it depends on changed. Called by home-tunnel (on, off and
+# the guard each minute), by the travel page when a setting changes, and at
+# boot by /etc/init.d/travel-net.
+#
+#   kill switch  while the home tunnel is on, devices on the private Wi-Fi
+#                and LAN may only leave through Tailscale. If tailscaled stops
+#                or the exit node is lost, they get nothing instead of quietly
+#                going out the hotel's network. The one exception: while a
+#                hotel sign-in page is pending, so you can sign in.
+#                uci travel.tunnel.killswitch (default 1)
+#   bypass       devices (by hardware address) that skip the home tunnel and
+#                go straight out the local uplink, e.g. a work laptop with its
+#                own VPN. They do not reach home addresses either.
+#                uci travel.tunnel.bypass (list)
+#   guest        the guest network (br-guest) never uses the home tunnel.
+#
+# The table is "inet travel", separate from fw4's, so a firewall reload does
+# not remove it. Policy routing: rule 5200 sends bypass and guest traffic to
+# the main table ahead of Tailscale's own rules (5210-5270).
+#   travel-net         apply if anything changed
+#   travel-net force   apply regardless
+#   travel-net status  print what is in force
+
+MARK=0x10000000
+PREF=5200
+SIG=/tmp/travel-net.sig
+LAN="$(uci -q get network.lan.device)"; LAN="${LAN:-br-lan}"
+GUEST="$(uci -q get network.guest.device)"; GUEST="${GUEST:-br-guest}"
+
+state="$(cat /etc/home-tunnel.state 2>/dev/null)"
+ks="$(uci -q get travel.tunnel.killswitch || echo 1)"
+macs="$(uci -q get travel.tunnel.bypass | tr 'A-F' 'a-f')"
+portal="$(sed -n 's/^state=//p' /tmp/slate-panel.portal 2>/dev/null)"
+
+block=0
+if [ "$state" = on ] && [ "$ks" = 1 ]; then
+	block=1
+	# a hotel sign-in page is pending and the guard has gone direct for it
+	[ -f /tmp/home-tunnel.portal ] && [ "$portal" = portal ] && block=0
+fi
+
+if [ "$1" = status ]; then
+	echo "killswitch=$ks"
+	echo "blocking=$block"
+	echo "bypass=$(echo $macs)"
+	nft list table inet travel >/dev/null 2>&1 && echo "table=loaded" || echo "table=missing"
+	exit 0
+fi
+
+sig="$block|$LAN|$GUEST|$(echo $macs)"
+if [ "$1" != force ] && [ "$(cat "$SIG" 2>/dev/null)" = "$sig" ] &&
+	nft list table inet travel >/dev/null 2>&1; then
+	exit 0
+fi
+
+elems=""
+for m in $macs; do
+	case "$m" in
+	[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f])
+		elems="$elems${elems:+, }$m" ;;
+	esac
+done
+
+rules="/tmp/travel-net.nft.$$"
+{
+	echo "table inet travel"
+	echo "delete table inet travel"
+	echo "table inet travel {"
+	echo "	set bypass {"
+	echo "		type ether_addr"
+	[ -n "$elems" ] && echo "		elements = { $elems }"
+	echo "	}"
+	echo "	chain pre {"
+	echo "		type filter hook prerouting priority mangle; policy accept;"
+	echo "		iifname \"$LAN\" ether saddr @bypass meta mark set meta mark | $MARK"
+	echo "	}"
+	echo "	chain forward_guard {"
+	echo "		type filter hook forward priority filter - 5; policy accept;"
+	if [ "$block" = 1 ]; then
+		echo "		iifname \"$LAN\" oifname != \"tailscale0\" meta mark & $MARK == 0 counter reject with icmpx type admin-prohibited comment \"kill switch\""
+	fi
+	echo "	}"
+	echo "}"
+} > "$rules"
+if nft -f "$rules"; then
+	echo "$sig" > "$SIG"
+else
+	logger -t travel-net "nft rejected the rules; kept the previous ones ($rules)"
+	exit 1
+fi
+rm -f "$rules"
+
+for fam in -4 -6; do
+	while ip "$fam" rule del pref "$PREF" 2>/dev/null; do :; done
+	ip "$fam" rule add fwmark "$MARK/$MARK" lookup main pref "$PREF"
+	ip "$fam" rule add iif "$GUEST" lookup main pref "$PREF"
+done
+logger -t travel-net "applied: kill switch $([ "$block" = 1 ] && echo blocking || echo open), bypass: ${elems:-none}"
+exit 0

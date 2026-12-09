@@ -1,0 +1,14 @@
+#!/bin/sh /etc/rc.common
+# Put the kill switch, tunnel bypass and guest routing rules in place before
+# the LAN comes up (network starts at 20), so a router that was switched off
+# with the home tunnel on never lets a device out the hotel's network while
+# Tailscale is still starting. See /usr/libexec/travel-net.
+START=19
+
+boot() {
+	/usr/libexec/travel-net force
+}
+
+start() {
+	/usr/libexec/travel-net force
+}

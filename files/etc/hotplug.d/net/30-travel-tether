@@ -1,0 +1,17 @@
+#!/bin/sh
+# A phone plugged in for USB tethering shows up under a name that depends on
+# the phone: Android (RNDIS / CDC-NCM / CDC-ECM) usually as usb0, an iPhone
+# (ipheth) as ethN. Point the "tether" uplink at whatever appeared, so both
+# work without editing the network config.
+[ "$ACTION" = add ] || exit 0
+drv="$(basename "$(readlink "/sys/class/net/$INTERFACE/device/driver" 2>/dev/null)" 2>/dev/null)"
+case "$drv" in
+ipheth|rndis_host|cdc_ether|cdc_ncm|huawei_cdc_ncm) ;;
+*) exit 0 ;;
+esac
+[ "$(uci -q get network.tether.device)" = "$INTERFACE" ] && exit 0
+uci -q get network.tether >/dev/null || exit 0
+uci set network.tether.device="$INTERFACE"
+uci commit network
+logger -t travel-tether "phone tether on $INTERFACE ($drv)"
+ubus call network reload

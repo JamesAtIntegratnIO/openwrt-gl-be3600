@@ -63,15 +63,18 @@ mode="$(cat /etc/home-tunnel.state 2>/dev/null)"
 ts_json="$(timeout 3 tailscale status --json 2>/dev/null)"
 trm="$(jsonfilter -i /var/run/travelmate/travelmate.runtime.json -e '@.data.travelmate_status' 2>/dev/null)"
 portal="$(sed -n 's/^state=//p' /tmp/slate-panel.portal 2>/dev/null)"
-case "$trm" in
-*"net cp"*) signin=1 ;;
-*) [ "$portal" = portal ] && signin=1 || signin=0 ;;
-esac
-# default route's device; a sign-in page on a standby repeater link does not
-# matter while something else (the cable) carries the traffic
+# default route's device (slate-panel-portal checks this one, whichever
+# uplink it is); travelmate's own verdict is about the Wi-Fi uplink only,
+# which does not matter while something else (the cable) carries the traffic
 dev="$(ip -4 route show default 2>/dev/null | awk '$0 !~ /tailscale/ {for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')"
 wdev="$(ifstatus trm_wwan 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)"
-[ "$signin" = 1 ] && [ -n "$dev" ] && [ "$dev" != "$wdev" ] && signin=0
+tdev="$(ifstatus tether 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)"
+[ -n "$tdev" ] || tdev="$(uci -q get network.tether.device)"
+signin=0
+[ "$portal" = portal ] && signin=1
+case "$trm" in
+*"net cp"*) { [ -z "$dev" ] || [ "$dev" = "$wdev" ]; } && signin=1 ;;
+esac
 if [ "$signin" = 1 ]; then
 	# the hotel wants a sign-in before anything works
 	tunnel=signin
@@ -106,7 +109,7 @@ if [ -n "$dev" ]; then
 		[ -n "$sig" ] && bars=$(dbm_bars "$sig")
 	else
 		case "$dev" in
-		usb*|wwan*|eth1*) uplink="Phone tether" ;;
+		"$tdev"|usb*|wwan*) uplink="Phone tether" ;;
 		*) uplink="Wired" ;;
 		esac
 	fi
@@ -136,11 +139,11 @@ wan="$(ifstatus wan 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)"
 wired=0
 [ -n "$wan" ] && [ "$(cat /sys/class/net/"$wan"/carrier 2>/dev/null)" = 1 ] && wired=1
 phone=0
-[ -d /sys/class/net/usb0 ] && phone=1
+[ -n "$tdev" ] && [ -d "/sys/class/net/$tdev" ] && phone=1
 case "$dev" in
 '') kind=none ;;
 "$wdev") kind=repeater ;;
-usb*|wwan*) kind=tether ;;
+"$tdev"|usb*|wwan*) kind=tether ;;
 *) kind=wired ;;
 esac
 echo "kind=$kind"

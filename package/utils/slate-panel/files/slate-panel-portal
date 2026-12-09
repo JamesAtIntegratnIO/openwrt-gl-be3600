@@ -1,11 +1,13 @@
 #!/bin/sh
-# Is the Wi-Fi uplink behind a sign-in page? Writes /tmp/slate-panel.portal:
-#   state=none     no Wi-Fi uplink
+# Is the uplink in use behind a sign-in page? Writes /tmp/slate-panel.portal:
+#   state=none     no uplink
 #   state=ok       internet works
 #   state=portal   something answers in place of the test page; url= is where
 #                  the sign-in page lives
-#   state=offline  associated, but nothing answers
-# Run by the home-tunnel guard every minute and when the uplink comes up.
+#   state=offline  connected, but nothing answers
+# Run by the home-tunnel guard every minute and when an uplink comes up.
+# "The uplink in use" is whatever carries the default route: the hotel Wi-Fi,
+# a cable (hotel rooms with a wired port have sign-in pages too) or a phone.
 #
 # travelmate has a check of its own, but it follows the redirect, and a portal
 # with a self-signed https page then counts as "no internet". This one only
@@ -13,16 +15,14 @@
 
 OUT=/tmp/slate-panel.portal
 TEST=http://detectportal.firefox.com/success.txt
-IFACE="$(uci -q get travelmate.global.trm_iface)"
-IFACE="${IFACE:-trm_wwan}"
 
 put() {
 	printf 'state=%s\nurl=%s\n' "$1" "$2" > "$OUT.$$" && mv "$OUT.$$" "$OUT"
 }
 
-st="$(ubus call network.interface."$IFACE" status 2>/dev/null)"
-dev="$(echo "$st" | jsonfilter -e '@.l3_device' 2>/dev/null)"
-if [ -z "$dev" ] || [ "$(echo "$st" | jsonfilter -e '@.up' 2>/dev/null)" != true ]; then
+# the default route's device (Tailscale's default lives in its own table)
+dev="$(ip -4 route show default 2>/dev/null | awk '$0 !~ /tailscale/ {for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')"
+if [ -z "$dev" ]; then
 	put none ""
 	exit 0
 fi
@@ -51,7 +51,31 @@ elif [ "$rc" = 0 ] && [ -n "$url" ] && [ "${url#http://detectportal.firefox.com}
 elif [ "$rc" = 0 ] && [ "$code" = 200 ]; then
 	put portal "$TEST"	# the portal answered in place of the test page
 elif [ "$rc" = 6 ]; then
-	put portal "$TEST"	# names don't resolve until you sign in
+	# Names don't resolve. Either a sign-in page that blocks DNS until you
+	# sign in, or the router's own DNS is down (while the home tunnel is on,
+	# DNS goes through it). Ask an address directly to tell them apart: a
+	# portal answers it with a redirect to its page.
+	res="$(curl -s -m 6 --interface "$dev" -o "$body" -w '%{http_code}|%{redirect_url}' http://1.1.1.1/cdn-cgi/trace 2>/dev/null)"
+	rc=$?
+	code="${res%%|*}"
+	url="${res#*|}"
+	host="${url#*://}"; host="${host%%/*}"; host="${host%%:*}"
+	if [ "$rc" = 0 ] && [ "$code" = 200 ] && grep -q '^ip=' "$body" 2>/dev/null; then
+		put offline ""		# the internet answers: our DNS is what fails
+	elif [ "$rc" = 0 ] && [ -n "$url" ]; then
+		case "$host" in
+		1.1.1.1|one.one.one.one) put offline "" ;;
+		*) put portal "$url" ;;
+		esac
+	elif [ "$rc" = 0 ] && [ "$code" = 200 ]; then
+		put portal "$TEST"
+	elif [ "$(cat /tmp/travel-dns.mode 2>/dev/null)" = home ]; then
+		# silence, with DNS going through the tunnel: most likely the tunnel
+		# is down. Calling it a sign-in page would lift the kill switch.
+		put offline ""
+	else
+		put portal "$TEST"	# names don't resolve until you sign in
+	fi
 else
 	put offline ""
 fi

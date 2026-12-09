@@ -26,7 +26,8 @@ OpenWrt device (some need a small edit, noted under each item).
 9. [CI: builds, releases, fast repack, weekly security sync](#9-ci-builds-releases-fast-repack-weekly-security-sync)
 10. [Signed self-update (PR 7)](#10-signed-self-update-pr-7)
 11. [Two firmware slots with automatic fallback (PR 8)](#11-two-firmware-slots-with-automatic-fallback-pr-8)
-12. [Porting to another GL.iNet device](#12-porting-to-another-glinet-device)
+12. [Kill switch, private DNS, failover, guest Wi-Fi, SQM, address cloning](#12-kill-switch-private-dns-failover-guest-wi-fi-sqm-address-cloning)
+13. [Porting to another GL.iNet device](#13-porting-to-another-glinet-device)
 
 ---
 
@@ -165,7 +166,29 @@ All 📦 in idea; the sync script's drop and pin lists are 🔧.
 
 ---
 
-## 12. Porting to another GL.iNet device
+## 12. Kill switch, private DNS, failover, guest Wi-Fi, SQM, address cloning
+
+Added after a comparison with GL.iNet's 4.8/4.9 firmware, the UniFi Travel
+Router and travel-router guides (2026-12-09). All 📦. None of it is tested on
+hardware yet.
+
+| What | Why | Code |
+|---|---|---|
+| **Kill switch** (default on). While the home tunnel is on, an nftables table `inet travel` rejects anything from the LAN that would leave other than through `tailscale0`. It is in place from boot (init `travel-net`, START=19), before Tailscale is up. The one exception is a pending hotel sign-in page. With it on, "no internet" no longer makes the guard go direct. | Before this, a stopped `tailscaled` or the guard's "home unreachable, go direct" fallback sent devices out the hotel's network without saying so. | [`travel-net`](../files/usr/libexec/travel-net), [`home-tunnel`](../files/usr/bin/home-tunnel) `portal_guard`, `uci travel.tunnel.killswitch` |
+| **Per-device tunnel bypass.** Devices listed by hardware address get a firewall mark; ip rule 5200 (ahead of Tailscale's 5210-5270) routes them by the main table, so they go out the local uplink. The kill switch lets marked traffic through. | A work laptop with its own VPN shouldn't be double-tunnelled. Such devices don't reach home addresses. | `travel-net`, `uci travel.tunnel.bypass`, Travel page Clients tab |
+| **Encrypted DNS** (default on): `https-dns-proxy` to Cloudflare and Quad9 on 127.0.0.1:5053/5054. `home-tunnel`'s `dns_apply` picks one of three modes: `home` (tunnel carries DNS), `doh`, or `uplink` (only while a sign-in page is pending, before NTP has set the clock, or for 30 minutes on a network where a test lookup through DoH fails). dnsmasq reloads only when the mode changes. The package is told not to touch dnsmasq, run heartbeats or answer canary domains. | With the tunnel off, the hotel saw and could rewrite every lookup. | `home-tunnel`, https-dns-proxy block in [`99-travelandchill`](../files/etc/uci-defaults/99-travelandchill), `uci travel.dns.encrypted` |
+| **All DNS answered by the router**: port 53 from the LAN and guest network is redirected to dnsmasq. | Devices with their own DNS server set skipped the ad blocker, and leaked lookups in plain text. | `firewall.travel_dns_*` in uci-defaults |
+| **Sign-in pages on any uplink.** `slate-panel-portal` now checks the uplink that carries the default route (cable and phone too, not only hotel Wi-Fi). When names don't resolve, it asks 1.1.1.1 directly: a redirect means a portal, an answer means our DNS is down. Silence while DNS goes through the tunnel counts as "offline", so it can't lift the kill switch. | Hotel rooms with a wired port have portals too, and the old "no DNS = portal" rule would have opened the kill switch exactly when the tunnel failed. | [`slate-panel-portal`](../package/utils/slate-panel/files/slate-panel-portal), [`90-slate-portal`](../files/etc/hotplug.d/iface/90-slate-portal) |
+| **Uplink failover by health**, not only metric. With two or more uplinks connected, `travel-uplinks` (cron, every minute, and on uplink changes) probes each through its own device. Two failures mark it bad, two passes mark it good again. When the preferred one is bad and another is good, a metric-1 default route (protocol 211) points at the good one. | A dead hotel cable or a phone with no signal used to keep the default route. | [`travel-uplinks`](../files/usr/libexec/travel-uplinks) |
+| **iPhone tethering.** A hotplug script points the `tether` uplink at whatever USB network device a phone creates (ipheth for iPhone is `ethN`, Android is usually `usb0`). | `tether` was hard-wired to `usb0`. | [`30-travel-tether`](../files/etc/hotplug.d/net/30-travel-tether) |
+| **Phone data awareness.** The daily block-list refresh skips a USB-tethered phone (`travel-lists now` still forces it). The page shows the data used since the phone was plugged in. | Don't spend phone data in the background. | [`travel-lists`](../files/usr/libexec/travel-lists), rpcd `status.tether` |
+| **SQM (cake), measured per network.** "Measure" speed-tests the uplink in use (about 35 MB via speed.cloudflare.com, bound to the uplink device, shaping off while testing), stores 85 % per network (Wi-Fi name, phone, or cable gateway) in `/etc/travel-sqm.rates`, and shapes that device. On every uplink change, the queue moves to the new uplink, or turns off if it hasn't been measured. | Video calls over busy hotel and phone links. cake needs a rate, and every network differs. | [`travel-sqm`](../files/usr/libexec/travel-sqm), `uci travel.sqm.enabled` |
+| **Guest Wi-Fi**: `br-guest`, 192.168.112.0/24, zone `guest` (DHCP and DNS to the router, forward to wan only), one isolated access point per radio (`guest_radioN`), created when first switched on. ip rule 5200 keeps guests off the tunnel. | TV sticks and other people's devices: internet only, no tunnel, no LAN, no tailnet. | uci-defaults, rpcd `guest_set`; `wifi_set` and the radio list now skip guest access points |
+| **Address cloning made usable.** The join dialog's address choice is always shown: private for this network (default), copy a connected device, or type one, with where to find a phone's per-network address on iPhone, Android, macOS and Windows. Saved networks show the address they see, and "Address" changes it without re-entering the password (rejoins at once if connected). | Hotels that cap devices per room or tie a paid sign-in to one device. Phones use a different private address per network, so a plain "clone this device" button would copy the wrong one. | `slate-panel-uplink mac` / `saved`, rpcd `uplink_mac`, Travel page |
+
+New rpcd methods: `uplink_mac killswitch_set bypass_set dns_set guest_set sqm_set sqm_measure`; `status` gained `saved[]` objects, `repeater_mac`, `tether`, `health`, `killswitch`, `ks_blocking`, `dns`, `guest`, `sqm`. New packages: `https-dns-proxy`, `sqm-scripts`.
+
+## 13. Porting to another GL.iNet device
 
 ### Step 0: does your model have official OpenWrt?
 

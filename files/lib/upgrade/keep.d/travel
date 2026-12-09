@@ -11,3 +11,4 @@
 /etc/adblock/adblock.allowlist
 /etc/travel-update.pending
 /etc/travel-update.last
+/etc/travel-sqm.rates

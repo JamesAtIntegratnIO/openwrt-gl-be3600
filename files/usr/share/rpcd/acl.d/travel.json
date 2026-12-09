@@ -29,7 +29,14 @@
 					"reboot",
 					"update_check",
 					"update_install",
-					"update_set"
+					"update_set",
+					"uplink_mac",
+					"killswitch_set",
+					"bypass_set",
+					"dns_set",
+					"guest_set",
+					"sqm_set",
+					"sqm_measure"
 				]
 			}
 		}
