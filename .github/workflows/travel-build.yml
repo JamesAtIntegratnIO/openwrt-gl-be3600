@@ -4,16 +4,19 @@ name: Travel image build
 # travel/travel.config + files/). Runs on PRs, on pushes to the default
 # branch, by hand, and from the weekly sync workflow.
 #
-# Two paths, so a change to scripts or pages does not recompile OpenWrt:
-#   full  toolchain, kernel and every package (ccache carried between runs).
-#         It also produces an ImageBuilder holding every built package and
-#         caches it under a hash of everything that is compiled.
-#   fast  taken when that hash already has a cached ImageBuilder, i.e. the
-#         commit differs from a fully built one only under files/ (uci-defaults,
-#         shell, rpcd, web pages) or in docs. It repacks the root filesystem
-#         with the current files/: no compiling, a few minutes.
-# The fast image must contain exactly the packages of the full build it came
-# from, or the job fails.
+# Three paths, so a change does not recompile more of OpenWrt than it touches:
+#   full  kernel and every package. Host tools and the cross toolchain come
+#         from a cache keyed on their own sources (about 30 min saved);
+#         compiler output is reused through ccache (5 GB). It also produces an
+#         ImageBuilder holding every built package and the SDK, and caches
+#         them under hashes of everything that is compiled.
+#   pkg   the commit differs from a fully built one only in our own packages
+#         (OWN_PKGS) besides files/ and docs: the SDK compiles just those, the
+#         ImageBuilder repacks with them swapped in. Minutes, not an hour.
+#   fast  the commit differs only under files/ (uci-defaults, shell, rpcd, web
+#         pages) or in docs: the ImageBuilder repacks with the current files/.
+# A repacked image must contain exactly the packages of the full build it
+# came from (our rebuilt packages may change version), or the job fails.
 
 on:
   pull_request:
@@ -42,6 +45,10 @@ on:
 
 permissions:
   contents: read
+
+# Our own packages: the pkg path rebuilds these with the SDK
+env:
+  OWN_PKGS: slate-panel slate-spinner
 
 # A PR's newer push replaces its running build. Default-branch builds are
 # never cut off (each one publishes a release); they run one after another.
@@ -90,14 +97,20 @@ jobs:
         run: git fetch -q --shallow-since="90 days ago" origin "$(git rev-parse HEAD)" || echo "::warning::could not deepen history; the commit list will be short"
 
       # Everything that ends up compiled, hashed. files/ is only copied into
-      # the image and docs do not affect it. The workflows are left out too, so
-      # fixing a CI step does not cost a full build: after changing how this
-      # workflow configures or compiles the build, run it once with "full".
+      # the image and docs do not affect it; scripts/travel/ holds CI and
+      # generator scripts. The workflows are left out too, so fixing a CI step
+      # does not cost a full build: after changing how this workflow
+      # configures or compiles the build, run it once with "full".
+      # "core" also leaves out our own packages: the SDK can rebuild those.
       - name: Plan
         id: plan
         run: |
-          base=$(git ls-tree -r HEAD | grep -v -P '\t(files/|travel/[^/]*\.md$|README\.md$|\.github/)' | sha256sum | cut -c1-24)
+          skip='files/|travel/[^/]*\.md$|README\.md$|\.github/|scripts/travel/'
+          own=$(for p in $OWN_PKGS; do printf '|package/utils/%s/' "$p"; done)
+          base=$(git ls-tree -r HEAD | grep -v -P "\t($skip)" | sha256sum | cut -c1-24)
+          core=$(git ls-tree -r HEAD | grep -v -P "\t($skip$own)" | sha256sum | cut -c1-24)
           echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "core=$core" >> "$GITHUB_OUTPUT"
           echo "stamp=$(date -u +%Y.%m.%d)-$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Look for a cached ImageBuilder
@@ -108,11 +121,23 @@ jobs:
           path: ib
           key: ib-${{ steps.plan.outputs.base }}
 
+      - name: Look for a cached SDK
+        id: sdk
+        if: ${{ !inputs.full && steps.ib.outputs.cache-hit != 'true' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: sdk
+          key: sdk-${{ steps.plan.outputs.core }}
+
       - name: Mode
         id: mode
         run: |
-          if [ "${{ steps.ib.outputs.cache-hit }}" = true ] && ls ib/*imagebuilder*.tar.zst >/dev/null 2>&1; then m=fast; else m=full; fi
-          echo "fast=$([ $m = fast ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          if [ "${{ steps.ib.outputs.cache-hit }}" = true ] && ls ib/*imagebuilder*.tar.zst >/dev/null 2>&1; then m=fast
+          elif [ "${{ steps.sdk.outputs.cache-hit }}" = true ] && ls sdk/*sdk*.tar.zst sdk/*imagebuilder*.tar.zst >/dev/null 2>&1; then m=pkg
+          else m=full; fi
+          echo "path=$m" >> "$GITHUB_OUTPUT"
+          # "fast" = no full compile: both repack paths
+          echo "fast=$([ $m != full ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "### Build path: $m" >> "$GITHUB_STEP_SUMMARY"
           # The image says which release it is (the OpenWrt revision string
           # stays that of the full build on the fast path). The router's
@@ -177,7 +202,7 @@ jobs:
           cat configs/be3600-extra.config travel/travel.config > .config
           # CI only: compiler cache, and an ImageBuilder that carries every
           # built package so the fast path needs no package feed
-          printf '%s\n' CONFIG_DEVEL=y CONFIG_CCACHE=y CONFIG_IB=y CONFIG_IB_STANDALONE=y >> .config
+          printf '%s\n' CONFIG_DEVEL=y CONFIG_CCACHE=y CONFIG_IB=y CONFIG_IB_STANDALONE=y CONFIG_SDK=y >> .config
           make defconfig
           grep -q '^CONFIG_CCACHE=y' .config || echo "::warning::CONFIG_CCACHE did not survive defconfig; full builds will not reuse compiler output"
           # every package asked for in travel.config must have survived defconfig
@@ -191,26 +216,82 @@ jobs:
           done
           exit $missing
 
+      # Host tools and the cross toolchain, keyed on their sources and on the
+      # config lines that shape them (not the package selection). OpenWrt
+      # decides to rebuild them by comparing stamp files with source mtimes,
+      # and the checkout just made every source new: touching the restored
+      # tree afterwards makes the stamps current again. A change to any keyed
+      # input misses the cache and rebuilds them as before.
+      - name: Toolchain key
+        id: tc
+        if: steps.mode.outputs.fast != 'true'
+        run: |
+          k=$( { git ls-tree -r HEAD tools toolchain include rules.mk Makefile target/linux/generic \
+                   target/linux/qualcommbe/Makefile target/linux/qualcommbe/ipq53xx/target.mk
+                 grep -E '^CONFIG_' .config | grep -v -E '^CONFIG_(PACKAGE|DEFAULT|MODULE|KERNEL|LUCI|BUSYBOX|TARGET_ROOTFS|IB|SDK|VERSION)' | sort
+               } | sha256sum | cut -c1-24)
+          echo "key=$k" >> "$GITHUB_OUTPUT"
+
+      - name: Toolchain cache
+        id: tccache
+        if: steps.mode.outputs.fast != 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            staging_dir/host
+            staging_dir/toolchain-*
+            build_dir/toolchain-*/linux-dev
+          key: tc-${{ steps.tc.outputs.key }}
+
+      - name: Mark the restored toolchain current
+        if: steps.mode.outputs.fast != 'true' && steps.tccache.outputs.cache-hit == 'true'
+        run: |
+          find staging_dir/host staging_dir/toolchain-* build_dir/toolchain-* -exec touch -h {} + 2>/dev/null || true
+          du -sh staging_dir/host staging_dir/toolchain-* || true
+
       - name: Download sources
         if: steps.mode.outputs.fast != 'true'
         run: make download -j8 || make download -j1 V=s
 
       - name: Build
         if: steps.mode.outputs.fast != 'true'
+        env:
+          # the compiler cache's size limit, in force from the first compile
+          # (the old "-M 2G" stored in .ccache/ccache.conf is overridden)
+          CCACHE_MAXSIZE: 5G
         run: |
-          make -j$(nproc) EXTRA_IMAGE_NAME=travel \
-            || make -j1 V=s EXTRA_IMAGE_NAME=travel
+          start=$(date +%s)
+          # A parallel failure is often a race (2026-12-08: tools/liblzo, which
+          # CONFIG_SDK adds, failed at -j and the -j1 V=s fallback then took
+          # 3 h). Show the failing package's log, retry in parallel once, and
+          # only then go serial and verbose.
+          show_failed() {
+            grep -rlE 'Error [0-9]+|error:' logs 2>/dev/null | head -n 3 | while read -r f; do
+              echo "::group::$f"; tail -n 60 "$f"; echo "::endgroup::"
+            done
+          }
+          make -j$(nproc) BUILD_LOG=1 EXTRA_IMAGE_NAME=travel \
+            || { show_failed; echo "::warning::parallel build failed once; retrying in parallel"
+                 make -j$(nproc) BUILD_LOG=1 EXTRA_IMAGE_NAME=travel; } \
+            || { show_failed; make -j1 V=s EXTRA_IMAGE_NAME=travel; }
           echo "BIN=bin/targets/qualcommbe/ipq53xx" >> "$GITHUB_ENV"
-          # keep the compiler cache under what a repository may store
-          [ -x staging_dir/host/bin/ccache ] && CCACHE_DIR=.ccache staging_dir/host/bin/ccache -M 2G -s | tail -5 || true
+          {
+            echo "### Full build"
+            echo "Compile took $(( ($(date +%s) - start) / 60 )) min; toolchain cache hit: ${{ steps.tccache.outputs.cache-hit || 'false' }}"
+            echo '```'
+            [ -x staging_dir/host/bin/ccache ] && CCACHE_DIR=.ccache staging_dir/host/bin/ccache -s | tail -6
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Keep the ImageBuilder for fast builds
+      - name: Keep the ImageBuilder and SDK for fast builds
         if: steps.mode.outputs.fast != 'true'
         run: |
-          rm -rf ib && mkdir ib
+          rm -rf ib sdk && mkdir ib sdk
           cp bin/targets/qualcommbe/ipq53xx/*imagebuilder*.tar.zst ib/
           cp bin/targets/qualcommbe/ipq53xx/*travel*.manifest ib/packages.manifest
-          ls -la ib
+          cp ib/* sdk/
+          cp bin/targets/qualcommbe/ipq53xx/*sdk*.tar.zst sdk/
+          ls -la ib sdk
 
       - name: Save the ImageBuilder
         if: steps.mode.outputs.fast != 'true'
@@ -219,10 +300,52 @@ jobs:
           path: ib
           key: ib-${{ steps.plan.outputs.base }}${{ inputs.full && format('-{0}', github.run_id) || '' }}
 
+      - name: Save the SDK
+        if: steps.mode.outputs.fast != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: sdk
+          key: sdk-${{ steps.plan.outputs.core }}${{ inputs.full && format('-{0}', github.run_id) || '' }}
+
+      # pkg path: compile only our own packages with the SDK of the full build
+      # this commit's "core" matches, then repack like the fast path with the
+      # new packages in place of the old ones.
+      - name: Rebuild our packages with the SDK
+        if: steps.mode.outputs.path == 'pkg'
+        run: |
+          start=$(date +%s)
+          mkdir sdkx && tar -C sdkx --strip-components=1 -xf sdk/*sdk*.tar.zst
+          rm -rf ib && mkdir ib newpkgs
+          cp sdk/*imagebuilder*.tar.zst sdk/packages.manifest ib/
+          built=
+          for p in $OWN_PKGS; do
+            # only what the image carries
+            grep -q "^$p " ib/packages.manifest || continue
+            rm -rf "sdkx/package/$p"
+            cp -r "package/utils/$p" "sdkx/package/$p"
+            built="$built $p"
+          done
+          make -C sdkx defconfig
+          for p in $built; do
+            make -C sdkx "package/$p/compile" -j"$(nproc)" || make -C sdkx "package/$p/compile" -j1 V=s
+            find sdkx/bin/packages -name "$p-[0-9]*.apk" -exec cp {} newpkgs/ \;
+          done
+          ls -la newpkgs
+          [ -n "$(ls newpkgs)" ] || { echo "::error::the SDK built no packages"; exit 1; }
+          echo "REBUILT=$built" >> "$GITHUB_ENV"
+          echo "### Package path: rebuilt$built in $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Repack with the cached ImageBuilder
         if: steps.mode.outputs.fast == 'true'
         run: |
           mkdir ibx && tar -C ibx --strip-components=1 -xf ib/*imagebuilder*.tar.zst
+          # pkg path: our freshly built packages replace the full build's
+          for f in newpkgs/*.apk; do
+            [ -e "$f" ] || continue
+            n=$(basename "$f"); p=${n%%-[0-9]*}
+            find ibx/packages -name "$p-[0-9]*.apk" -print -delete
+            cp "$f" ibx/packages/
+          done
           pkgs=$(cut -d' ' -f1 ib/packages.manifest | tr '\n' ' ')
           # The ImageBuilder adds the target's and the board's default
           # packages on its own. Those the full build did not use (our config
@@ -237,10 +360,16 @@ jobs:
           make -C ibx image PROFILE=glinet_gl-be3600 EXTRA_IMAGE_NAME=travel \
             FILES="$GITHUB_WORKSPACE/files" PACKAGES="$pkgs"
           echo "BIN=ibx/bin/targets/qualcommbe/ipq53xx" >> "$GITHUB_ENV"
-          # same packages, same versions as the full build, or no image
-          if ! diff <(sort ib/packages.manifest) <(sort ibx/bin/targets/qualcommbe/ipq53xx/*travel*.manifest); then
-            echo "::error::fast image's packages differ from the full build's; run the workflow by hand with 'full' ticked"; exit 1
+          # same packages, same versions as the full build (ours may differ in
+          # version on the pkg path), or no image
+          drop() { grep -v -E "^($(echo $REBUILT | tr ' ' '|')) " "$1" | sort; }
+          [ -n "$REBUILT" ] || drop() { sort "$1"; }
+          new=$(ls ibx/bin/targets/qualcommbe/ipq53xx/*travel*.manifest)
+          if ! diff <(drop ib/packages.manifest) <(drop "$new") || \
+             ! diff <(cut -d' ' -f1 ib/packages.manifest | sort) <(cut -d' ' -f1 "$new" | sort); then
+            echo "::error::repacked image's packages differ from the full build's; run the workflow by hand with 'full' ticked"; exit 1
           fi
+          for p in $REBUILT; do grep "^$p " "$new"; done
 
       - name: Save download cache
         if: always() && steps.mode.outputs.fast != 'true'
