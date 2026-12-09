@@ -660,10 +660,14 @@ async function refresh() {
 let up = {}, upTimer = 0;
 function relName(t) { return (t || "").replace(/^travel-/, ""); }
 function renderUpdate() {
-	const busy = up.phase === "downloading" || up.phase === "installing";
+	// after the restart the router tries the new release for a few minutes
+	// before it keeps it; the pending note is there until that is settled
+	const settling = !!up.pending && up.phase !== "installing";
+	const busy = up.phase === "downloading" || up.phase === "installing" || settling;
 	$("up-name").textContent = up.tag ? "Release " + relName(up.tag) : "This router's firmware";
 	const sub = !up.tag ? "This build does not say which release it is, so it cannot update itself. Flash a release once by hand."
 		: !up.key ? "This build has no update key, so it cannot verify a release."
+		: settling ? "Restarted after an update. Checking that the router is healthy before keeping it; this takes up to 7 minutes."
 		: up.phase === "downloading" ? "Downloading and verifying " + relName(up.remote_tag) + "\u2026"
 		: up.phase === "installing" ? "Installing " + relName(up.remote_tag) + ". The router restarts and is back in about 3 minutes."
 		: up.phase === "verified" ? relName(up.remote_tag) + " is downloaded and verified."
@@ -678,7 +682,7 @@ function renderUpdate() {
 	pill($("up-pill"), up.phase === "available" || up.phase === "verified" ? "Upgrade ready" : up.phase === "error" ? "Failed" : "",
 		up.phase === "error" ? "red" : "amber");
 	$("up-check").disabled = busy || !up.tag;
-	$("up-go").classList.toggle("hidden", !(up.phase === "available" || up.phase === "verified"));
+	$("up-go").classList.toggle("hidden", settling || !(up.phase === "available" || up.phase === "verified"));
 	$("up-go").textContent = "Upgrade to " + relName(up.remote_tag);
 	if (document.activeElement !== $("up-auto")) $("up-auto").value = up.auto === "home" ? "home" : "off";
 	$("up-auto-sub").textContent = up.auto !== "home" ? "Off: it only tells you when an upgrade is ready."
@@ -690,7 +694,7 @@ function renderUpdate() {
 		? "Last update: " + relName(up.last_tag) + ", " + ago(up.last_at, up.now) + ". All checks passed after the restart."
 		: "Last update: " + relName(up.last_tag) + " finished with problems (" + (up.last_detail || "").replace(/;\s*$/, "") + ").";
 	clearTimeout(upTimer);
-	if (busy) upTimer = setTimeout(loadUpdate, 3000);
+	if (busy) upTimer = setTimeout(loadUpdate, settling ? 10000 : 3000);
 }
 async function loadUpdate() {
 	try { up = await call("update_status"); renderUpdate(); } catch (e) { /* router restarting, or signed out */ if (up.phase === "installing") upTimer = setTimeout(loadUpdate, 5000); }
