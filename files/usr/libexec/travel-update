@@ -133,7 +133,20 @@ install() {
 	set_state phase installing
 	logger -t travel-update "installing $rtag over $tag"
 	sync
-	sysupgrade -q "$DIR/$img" || { rm -f "$PENDING"; die "sysupgrade refused the image"; }
+	# Ask once more before the point of no return: a refusal here is a real
+	# one and can be reported.
+	sysupgrade -T "$DIR/$img" >/dev/null 2>&1 || { rm -f "$PENDING"; die "sysupgrade refused the image"; }
+	# sysupgrade hands the image to procd and returns, often with an error
+	# because procd drops the connection as it starts the flash from RAM.
+	# The flash reads the image a few seconds later, so its exit status says
+	# nothing and the image and the pending note must stay where they are
+	# (deleting the image here made the flash give up and reboot unchanged).
+	# The flash kills this script; still being alive after two minutes is
+	# what a failed start looks like.
+	sysupgrade "$DIR/$img" 2>&1 | logger -t travel-update
+	sleep 120
+	rm -f "$PENDING"
+	die "the install did not start"
 }
 
 uplink_name() { /usr/libexec/slate-panel-status 2>/dev/null | sed -n 's/^uplink=//p'; }
@@ -164,6 +177,12 @@ health() {	# run once after a boot that follows an install
 	[ -f "$PENDING" ] || exit 0
 	want="$(val $PENDING to)"; from="$(val $PENDING from)"
 	sleep "${1:-150}"
+	# A new slot is on trial for up to five minutes. Do not call the update
+	# good while fwslot may still send the router back to the old slot.
+	n=0
+	while [ $n -lt 24 ] && [ "$(fwslot status 2>/dev/null | sed -n 's/^state=//p')" = trial ]; do
+		sleep 10; n=$((n + 1))
+	done
 	bad=""
 	[ "$tag" = "$want" ] || bad="$bad still on $tag;"
 	ubus list travel >/dev/null 2>&1 || bad="$bad travel page service;"
