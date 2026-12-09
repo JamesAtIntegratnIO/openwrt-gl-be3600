@@ -178,6 +178,9 @@ done
 echo "slot=$slot"
 echo "tag=$(sed -n 's/^tag=//p' /etc/travel-release 2>/dev/null | head -n 1)"
 echo "update=$(grep -qx 'phase=available' /tmp/travel-update/state 2>/dev/null && echo 1 || echo 0)"
+up_state=/tmp/travel-update/state
+echo "update_phase=$(sed -n 's/^phase=//p' $up_state 2>/dev/null | head -n 1)"
+echo "update_to=$(sed -n 's/^remote_tag=//p' $up_state 2>/dev/null | head -n 1)"
 echo "clock=$([ -f /tmp/slate-panel.ntp ] && echo 1 || echo 0)"
 echo "switch=$(sed -n 's/^position=//p' /tmp/slate-panel.switch 2>/dev/null)"
 

@@ -667,18 +667,21 @@ function renderUpdate() {
 		: up.phase === "downloading" ? "Downloading and verifying " + relName(up.remote_tag) + "\u2026"
 		: up.phase === "installing" ? "Installing " + relName(up.remote_tag) + ". The router restarts and is back in about 3 minutes."
 		: up.phase === "verified" ? relName(up.remote_tag) + " is downloaded and verified."
-		: up.phase === "available" ? "Release " + relName(up.remote_tag) + " is available."
+		: up.phase === "available" ? "Upgrade: " + relName(up.remote_tag) + (up.remote_built ? ", built " + ago(up.remote_built, up.now) : "") + ". " +
+			(up.lineage === "contains" ? "It includes everything this router runs, plus newer changes."
+			: "Built after this one; this release does not say what it contains.")
+		: up.phase === "other" ? "Not an upgrade: " + relName(up.remote_tag) + " is the newest release but lacks changes this router runs (a test build). Wait for a release that includes them."
 		: up.phase === "error" ? "Could not update: " + (up.error || "unknown reason") + "."
 		: up.phase === "current" ? "Up to date. Checked " + ago(up.checked, up.now) + "."
 		: "Not checked since the router started.";
 	$("up-sub").replaceChildren(busy ? el("span", { class: "spin" }) : "", sub);
-	pill($("up-pill"), up.phase === "available" || up.phase === "verified" ? "Update ready" : up.phase === "error" ? "Failed" : "",
+	pill($("up-pill"), up.phase === "available" || up.phase === "verified" ? "Upgrade ready" : up.phase === "error" ? "Failed" : "",
 		up.phase === "error" ? "red" : "amber");
 	$("up-check").disabled = busy || !up.tag;
 	$("up-go").classList.toggle("hidden", !(up.phase === "available" || up.phase === "verified"));
-	$("up-go").textContent = "Install " + relName(up.remote_tag);
+	$("up-go").textContent = "Upgrade to " + relName(up.remote_tag);
 	if (document.activeElement !== $("up-auto")) $("up-auto").value = up.auto === "home" ? "home" : "off";
-	$("up-auto-sub").textContent = up.auto !== "home" ? "A release that fails to start needs a cable and the recovery page, so on the road it only tells you."
+	$("up-auto-sub").textContent = up.auto !== "home" ? "Off: it only tells you when an upgrade is ready."
 		: up.home ? "Home is " + up.home + "." + (up.at_home ? " The router is there now." : " Elsewhere it only tells you.")
 		: "No home network chosen yet. Pick this again while the router is on your home network.";
 	const last = $("up-last");
@@ -698,9 +701,9 @@ $("up-check").addEventListener("click", async () => {
 	$("up-check").textContent = "Check now";
 });
 $("up-go").addEventListener("click", async () => {
-	if (!await ask("Install " + relName(up.remote_tag) + "?",
-		"The router downloads the release, checks its signature, then restarts. Everyone on its Wi-Fi is offline for about 3 minutes. Settings are kept. " +
-		"If the new release does not start, recovery needs a cable and the recovery page, so do this where you could live without the router for a while.", "Install")) return;
+	if (!await ask("Upgrade from " + relName(up.tag) + " to " + relName(up.remote_tag) + "?",
+		"The router downloads the release, checks its signature, then restarts into it. Everyone on its Wi-Fi is offline for about 3 minutes. Settings are kept. " +
+		"If the new release fails its health check, the router goes back to " + relName(up.tag) + " by itself.", "Upgrade")) return;
 	await call("update_install");
 	up.phase = "downloading"; renderUpdate();
 });
@@ -886,7 +889,7 @@ async function loadQr() {
 /* --- demo data for previews (?demo), never used on the router ------------ */
 function demo(method) {
 	if (method === "slot_status") return { supported: true, booted: "b", state: "committed", other: "a", other_version: "travel-20261201-93a92b3", pending: "", probed: true, version: "travel-20261207-e236d12", last: "committed 2026-12-07T18:10:19Z slot b" };
-	if (method.startsWith("update_")) return { tag: "travel-2026.12.07-bbbebcf", built: 1796650000, path: "full", key: true, phase: "available",
+	if (method.startsWith("update_")) return { tag: "travel-2026.12.07-bbbebcf", built: 1796650000, path: "full", key: true, phase: "available", lineage: "contains", remote_built: 1796690000,
 		remote_tag: "travel-2026.12.09-1a2b3c4", checked: 1796700000, now: 1796711000, error: "", auto: "home", home: "HomeWiFi",
 		uplink: "Marriott_Guest", at_home: false, last_result: "ok", last_tag: "travel-2026.12.07-bbbebcf", last_at: 1796660000, last_detail: "", pending: false };
 	if (method === "status") return {

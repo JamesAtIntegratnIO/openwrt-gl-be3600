@@ -82,6 +82,13 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
 
+      # 90 days of history, so the release can list the commits it contains.
+      # A router only offers a release that contains the build it runs (build
+      # time alone said "newer" for a default-branch build that lacked a PR
+      # the router was already running).
+      - name: History for the commit list
+        run: git fetch -q --shallow-since="90 days ago" origin "$(git rev-parse HEAD)" || echo "::warning::could not deepen history; the commit list will be short"
+
       # Everything that ends up compiled, hashed. files/ is only copied into
       # the image and docs do not affect it. The workflows are left out too, so
       # fixing a CI step does not cost a full build: after changing how this
@@ -113,6 +120,9 @@ jobs:
           mkdir -p files/etc
           printf 'tag=travel-%s\nbuilt=%s\npath=%s\nrepo=%s\n' "${{ steps.plan.outputs.stamp }}" \
             "$(date -u +%s)" "$m" "$GITHUB_REPOSITORY" > files/etc/travel-release
+          # this build's commit and, for a PR merge build, both sides of it
+          echo "commit=$(git rev-parse HEAD | cut -c1-12)" >> files/etc/travel-release
+          echo "parents=$(git rev-parse HEAD^@ | cut -c1-12 | tr '\n' ' ' | sed 's/ $//')" >> files/etc/travel-release
           cat files/etc/travel-release
 
       - name: Free disk space
@@ -246,6 +256,8 @@ jobs:
           cp $BIN/*travel*.manifest out/
           cp $BIN/version.buildinfo out/ 2>/dev/null || true
           cp files/etc/travel-release out/travel-release.txt
+          git rev-list --since="90 days ago" HEAD | cut -c1-12 > out/travel-commits.txt
+          echo "commit list: $(wc -l < out/travel-commits.txt) commits"
           (cd out && sha256sum * > sha256sums.txt && cat sha256sums.txt)
           for u in staging_dir/host/bin/usign ibx/staging_dir/host/bin/usign; do [ -x "$u" ] && echo "USIGN=$PWD/$u" >> "$GITHUB_ENV"; done; true
           {

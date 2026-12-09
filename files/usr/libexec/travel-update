@@ -12,8 +12,10 @@
 # /etc/travel/update.pub in the image. Nothing is flashed unless that
 # signature verifies, the image's checksum is in the signed list, the signed
 # release is newer than the running one, and sysupgrade accepts it for this
-# board. This router has ONE firmware slot: a release that does not boot needs
-# the U-Boot recovery page and a cable. Hence: by itself only at home.
+# board, and (when the release lists its commits) it contains the build that
+# runs here. A release that fails its trial boot falls back to the other slot
+# (fwslot); one that dies later needs the recovery page. Hence: by itself only
+# at home.
 REL=/etc/travel-release
 PUB=/etc/travel/update.pub
 DIR=/tmp/travel-update
@@ -39,6 +41,27 @@ repo="$(val $REL repo)"; tag="$(val $REL tag)"; built="$(num "$(val $REL built)"
 case "$repo" in */*) ;; *) repo= ;; esac
 case "$repo" in *[!A-Za-z0-9._/-]*) repo= ;; esac
 
+# Does the release whose commit list is in $1 contain the build running here?
+# contains | missing | unknown. Build time alone is not enough: a default-branch
+# build made after a PR build can lack that PR. The image records its commit and,
+# for a PR merge build (a commit that never lands on the branch), both parents.
+lineage() {
+	local mine par p all=1
+	[ -s "$1" ] || { echo unknown; return; }
+	mine="$(val $REL commit)"; par="$(val $REL parents)"
+	[ -n "$mine" ] || mine="${tag##*-}"	# older images: short hash in the tag
+	case "$mine" in ''|*[!0-9a-f]*) echo unknown; return ;; esac
+	if grep -q "^$mine" "$1"; then echo contains; return; fi
+	if [ -n "$par" ]; then
+		for p in $par; do
+			case "$p" in *[!0-9a-f]*) all=0 ;; *) grep -q "^$p" "$1" || all=0 ;; esac
+		done
+		[ "$all" = 1 ] && { echo contains; return; }
+	fi
+	# the list covers about 90 days; a build older than that cannot be judged
+	[ $((rbuilt - built)) -gt $((80 * 86400)) ] && echo unknown || echo missing
+}
+
 parse_remote() {	# file -> rtag rbuilt, validated
 	rtag="$(val "$1" tag)"; rbuilt="$(num "$(val "$1" built)")"
 	case "$rtag" in travel-*) ;; *) return 1 ;; esac
@@ -54,11 +77,14 @@ check() {
 	get "$SITE/$repo/releases/latest/download/travel-release.txt" "$DIR/remote.txt" 10 1 \
 		|| die "could not reach the release page"
 	parse_remote "$DIR/remote.txt" || die "the release page gave no usable version"
-	if [ "$rbuilt" -gt "$built" ]; then
-		set_state phase available remote_tag "$rtag" checked "$(date +%s)" error ""
-	else
-		set_state phase current remote_tag "$rtag" checked "$(date +%s)" error ""
+	rm -f "$DIR/remote-commits.txt"
+	get "$SITE/$repo/releases/latest/download/travel-commits.txt" "$DIR/remote-commits.txt" 20 1 || true
+	lin="$(lineage "$DIR/remote-commits.txt")"
+	if [ "$rbuilt" -le "$built" ]; then ph=current
+	elif [ "$lin" = missing ]; then ph=other	# built later, but lacks what runs here
+	else ph=available
 	fi
+	set_state phase "$ph" lineage "$lin" remote_tag "$rtag" remote_built "$rbuilt" checked "$(date +%s)" error ""
 }
 
 fetch() {
@@ -79,6 +105,15 @@ fetch() {
 		|| die "release description does not match the signed list"
 	parse_remote travel-release.txt && [ "$rtag" = "$(val $STATE remote_tag)" ] || die "release description is not usable"
 	[ "$rbuilt" -gt "$built" ] || die "that release is not newer than what is running"
+	# the commit list, when the release has one, must be the signed one
+	rm -f travel-commits.txt
+	if grep -qE '^[0-9a-f]{64}  travel-commits\.txt$' sha256sums.txt; then
+		get "$base/travel-commits.txt" travel-commits.txt 30 \
+			&& grep -E '^[0-9a-f]{64}  travel-commits\.txt$' sha256sums.txt | sha256sum -c -s - 2>/dev/null \
+			|| die "the release's commit list does not match the signed list"
+	fi
+	[ "$(lineage travel-commits.txt)" != missing ] \
+		|| die "that release does not include the build this router runs; installing it would remove changes"
 	img="$(sed -n 's/^[0-9a-f]\{64\}  \([A-Za-z0-9._-]*sysupgrade\.bin\)$/\1/p' sha256sums.txt | head -n 1)"
 	[ -n "$img" ] || die "the release has no upgrade image"
 	need=$(( $(awk '/^MemAvailable/ {print $2}' /proc/meminfo) / 1024 ))
@@ -149,7 +184,8 @@ health() {	# run once after a boot that follows an install
 status() {
 	echo "tag=$tag"; echo "built=$built"; echo "path=$(val $REL path)"
 	echo "key=$([ -s "$PUB" ] && echo 1 || echo 0)"
-	for k in phase remote_tag checked error; do echo "$k=$(val $STATE $k)"; done
+	echo "commit=$(val $REL commit)"
+	for k in phase lineage remote_tag remote_built checked error; do echo "$k=$(val $STATE $k)"; done
 	echo "auto=$(uci -q get travel.update.auto || echo off)"
 	echo "home=$(home_list | tr '\n' ',' | sed 's/,$//; s/,/, /g')"
 	echo "uplink=$(uplink_name)"
