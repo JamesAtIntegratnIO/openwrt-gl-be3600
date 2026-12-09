@@ -9,6 +9,12 @@
 #              the router present that hardware address to this network (for
 #              hotels that tie access to a device that already signed in).
 #   forget SSID
+#   mac SSID [MAC]
+#              change the hardware address a saved network sees; without MAC,
+#              go back to the private one made for that network. Rejoins at
+#              once if the router is on that network now.
+#   saved      saved networks as ssid|radio|address|private (1 if it is the
+#              private address made for that network)
 # Uplinks are ordinary travelmate stations: wifi-iface sections in mode sta
 # on network trm_wwan, disabled until travelmate picks one.
 
@@ -194,6 +200,9 @@ ap_on_radio() {	# radio, 0|1 (disabled value)
 	for s in $(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-iface$/\1/p"); do
 		[ "$(uci -q get wireless."$s".mode)" = ap ] || continue
 		[ "$(uci -q get wireless."$s".device)" = "$1" ] || continue
+		# the guest network comes back only if it is switched on
+		[ "$2" = 0 ] && [ "$(uci -q get wireless."$s".network)" = guest ] &&
+			[ "$(uci -q get travel.guest.enabled)" != 1 ] && continue
 		uci set wireless."$s".disabled="$2"
 	done
 }
@@ -331,8 +340,37 @@ forget)
 	uci commit wireless
 	/etc/init.d/travelmate restart
 	;;
+mac)
+	s="$(find_sta "$2")" || { echo "not a saved network" >&2; exit 1; }
+	mac="$(echo "$3" | tr 'A-F' 'a-f')"
+	case "$mac" in
+	'') mac="$(private_mac "$2")" ;;
+	[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]) ;;
+	*) echo "bad hardware address" >&2; exit 1 ;;
+	esac
+	r="$(uci -q get wireless."$s".device)"
+	bssid=""
+	u="$(trm_uplink "$r" "$2")" && bssid="$(uci -q get travelmate."$u".bssid)"
+	set_uplink "$r" "$2" "$mac" "$bssid"
+	# on that network now: rejoin so the new address takes effect
+	u="$(ifstatus "$IFACE" 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)"
+	if [ -n "$u" ] && [ "$(iwinfo "$u" info 2>/dev/null | sed -n 's/.*ESSID: "\(.*\)"$/\1/p')" = "$2" ]; then
+		/etc/init.d/travelmate restart
+	fi
+	;;
+saved)
+	for s in $(sta_sections); do
+		ssid="$(uci -q get wireless."$s".ssid)"
+		r="$(uci -q get wireless."$s".device)"
+		mac=""
+		u="$(trm_uplink "$r" "$ssid")" && mac="$(uci -q get travelmate."$u".macaddr)"
+		priv="$(private_mac "$ssid")"
+		mac="$(echo "${mac:-$priv}" | tr 'A-F' 'a-f')"
+		printf '%s|%s|%s|%s\n' "$ssid" "$r" "$mac" "$([ "$mac" = "$priv" ] && echo 1 || echo 0)"
+	done
+	;;
 *)
-	echo "usage: $0 scan | join N | add RADIO KEYFILE SSID [MAC] | forget SSID" >&2
+	echo "usage: $0 scan | join N | add RADIO KEYFILE SSID [MAC] | forget SSID | mac SSID [MAC] | saved" >&2
 	exit 2
 	;;
 esac

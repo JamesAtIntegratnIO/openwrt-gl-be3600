@@ -53,6 +53,7 @@ status() {
 	json_add_array radios
 	for s in $(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-iface$/\1/p"); do
 		[ "$(uci -q get wireless."$s".mode)" = ap ] || continue
+		[ "$(uci -q get wireless."$s".network)" = guest ] && continue
 		r="$(uci -q get wireless."$s".device)"
 		ifn="$(ubus call network.wireless status 2>/dev/null | jsonfilter -e "@.$r.interfaces[@.config.mode='ap'].ifname" | head -n 1)"
 		band="$(uci -q get wireless."$r".band)"
@@ -68,6 +69,7 @@ status() {
 	done
 	json_close_array
 
+	bypass=" $(uci -q get travel.tunnel.bypass | tr 'A-F' 'a-f') "
 	json_add_array devices
 	while read -r _ mac ip name _; do
 		[ -n "$ip" ] || continue
@@ -77,14 +79,73 @@ status() {
 		json_add_string ip "$ip"
 		json_add_string mac "$mac"
 		json_add_string via "${band:-}"
+		json_add_boolean guest "$(case "$ip" in 192.168.112.*) echo 1 ;; *) echo 0 ;; esac)"
+		json_add_boolean bypass "$(case "$bypass" in *" $mac "*) echo 1 ;; *) echo 0 ;; esac)"
 		json_close_object
 	done < /tmp/dhcp.leases 2>/dev/null
 	json_close_array
+	# saved uplinks with the hardware address each one sees
 	json_add_array saved
-	for s in $(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-iface$/\1/p"); do
-		[ "$(uci -q get wireless."$s".mode)" = sta ] && json_add_string "" "$(uci -q get wireless."$s".ssid)"
-	done
+	while IFS='|' read -r ssid r mac priv; do
+		[ -n "$ssid" ] || continue
+		json_add_object
+		json_add_string ssid "$ssid"
+		json_add_string mac "$mac"
+		json_add_boolean private "$priv"
+		json_close_object
+	done <<-EOT
+		$("$UPLINK" saved 2>/dev/null)
+	EOT
 	json_close_array
+	v="$(ifstatus trm_wwan 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)"
+	json_add_string repeater_mac "$([ -n "$v" ] && cat "/sys/class/net/$v/address" 2>/dev/null)"
+
+	# phone by USB: data used since it was plugged in (counters reset then)
+	v="$(ifstatus tether 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)"
+	[ -n "$v" ] || v="$(uci -q get network.tether.device)"
+	json_add_object tether
+	json_add_boolean present "$([ -n "$v" ] && [ -d "/sys/class/net/$v" ] && echo 1 || echo 0)"
+	json_add_double rx "$(cat "/sys/class/net/$v/statistics/rx_bytes" 2>/dev/null || echo 0)"
+	json_add_double tx "$(cat "/sys/class/net/$v/statistics/tx_bytes" 2>/dev/null || echo 0)"
+	json_close_object
+
+	# uplink health (/usr/libexec/travel-uplinks): which ones reach the internet
+	json_add_object health
+	while IFS='|' read -r k _ v use; do
+		[ -n "$k" ] || continue
+		json_add_string "$k" "$v$([ "$use" = 1 ] && echo ",inuse")"
+	done < /tmp/travel-uplinks/state 2>/dev/null
+	json_close_object
+
+	# home tunnel extras, DNS, guest network, SQM
+	json_add_boolean killswitch "$([ "$(uci -q get travel.tunnel.killswitch || echo 1)" = 1 ] && echo 1 || echo 0)"
+	json_add_boolean ks_blocking "$(/usr/libexec/travel-net status 2>/dev/null | grep -qx 'blocking=1' && echo 1 || echo 0)"
+	json_add_object dns
+	json_add_boolean installed "$([ -x /etc/init.d/https-dns-proxy ] && echo 1 || echo 0)"
+	json_add_boolean encrypted "$([ "$(uci -q get travel.dns.encrypted || echo 1)" = 1 ] && echo 1 || echo 0)"
+	json_add_string mode "$(cat /tmp/travel-dns.mode 2>/dev/null)"
+	v="$(cat /tmp/travel-dns.blocked 2>/dev/null)"
+	json_add_boolean blocked "$([ -n "$v" ] && [ $(($(date +%s) - ${v%%|*})) -lt 1800 ] && echo 1 || echo 0)"
+	json_add_boolean clock "$([ -f /tmp/slate-panel.ntp ] && echo 1 || echo 0)"
+	json_close_object
+	json_add_object guest
+	json_add_boolean enabled "$([ "$(uci -q get travel.guest.enabled)" = 1 ] && echo 1 || echo 0)"
+	s="$(guest_sections | head -n 1)"
+	json_add_string ssid "$([ -n "$s" ] && uci -q get wireless."$s".ssid)"
+	json_add_string key "$([ -n "$s" ] && uci -q get wireless."$s".key)"
+	json_close_object
+	json_add_object sqm
+	while IFS='=' read -r k v; do
+		case "$k" in
+		enabled|installed|active) json_add_boolean "$k" "${v:-0}" ;;
+		down|up|at) json_add_int "$k" "${v:-0}" ;;
+		network|phase|error) json_add_string "$k" "$v" ;;
+		esac
+	done <<-EOT
+		$(/usr/libexec/travel-sqm status 2>/dev/null)
+	EOT
+	json_add_boolean measuring "$([ -d /tmp/travel-sqm.lock ] && echo 1 || echo 0)"
+	json_close_object
 
 	# protection: what the router blocks for everyone behind it
 	json_add_object protect
@@ -227,12 +288,29 @@ slot_status() {
 	json_dump
 }
 
+# guest access points, one per radio: wifi-iface sections named guest_<radio>
+guest_sections() {
+	uci -q show wireless | sed -n "s/^wireless\.\(guest_[^.]*\)=wifi-iface$/\1/p"
+}
+
+valid_mac() {
+	case "$1" in
+	[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]) return 0 ;;
+	esac
+	return 1
+}
+
+travel_section() {	# name type: create /etc/config/travel's section if an older file lacks it
+	[ -f /etc/config/travel ] || touch /etc/config/travel
+	uci -q get travel."$1" >/dev/null || uci set travel."$1"="$2"
+}
+
 ok() { echo '{"ok":true}'; }
 fail() { json_init; json_add_boolean ok 0; json_add_string error "$1"; json_dump; }
 
 case "$1" in
 list)
-	echo '{"summary":{},"update_status":{},"update_check":{},"update_install":{},"update_set":{"auto":"s","home":"s"},"status":{},"scan":{},"qr":{},"join":{"ssid":"s","radio":"s","key":"s","mac":"s"},"forget":{"ssid":"s"},"tunnel":{"on":true},"wifi_set":{"ssid":"s","key":"s","off":"s","security":"s"},"protect_set":{"banip":true,"adblock":true},"lists_update":{},"allow_list":{},"allow_add":{"site":"s"},"allow_del":{"site":"s"},"screen_set":{"brightness":1,"pin":"s","timeout":1},"slot_status":{},"slot_action":{"action":"s"},"reboot":{}}'
+	echo '{"summary":{},"update_status":{},"update_check":{},"update_install":{},"update_set":{"auto":"s","home":"s"},"status":{},"scan":{},"qr":{},"join":{"ssid":"s","radio":"s","key":"s","mac":"s"},"forget":{"ssid":"s"},"tunnel":{"on":true},"wifi_set":{"ssid":"s","key":"s","off":"s","security":"s"},"protect_set":{"banip":true,"adblock":true},"lists_update":{},"allow_list":{},"allow_add":{"site":"s"},"allow_del":{"site":"s"},"screen_set":{"brightness":1,"pin":"s","timeout":1},"slot_status":{},"slot_action":{"action":"s"},"reboot":{},"uplink_mac":{"ssid":"s","mac":"s"},"killswitch_set":{"on":true},"bypass_set":{"mac":"s","on":true},"dns_set":{"encrypted":true},"guest_set":{"on":true,"ssid":"s","key":"s"},"sqm_set":{"on":true},"sqm_measure":{}}'
 	;;
 call)
 	input="$(cat)"
@@ -312,6 +390,7 @@ call)
 		case "$security" in ''|wpa3|mixed) ;; *) fail "bad security"; exit 0 ;; esac
 		for s in $(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-iface$/\1/p"); do
 			[ "$(uci -q get wireless."$s".mode)" = ap ] || continue
+			[ "$(uci -q get wireless."$s".network)" = guest ] && continue
 			r="$(uci -q get wireless."$s".device)"
 			[ -n "$ssid" ] && uci set wireless."$s".ssid="$ssid"
 			[ -n "$key" ] && uci set wireless."$s".key="$key"
@@ -428,6 +507,104 @@ call)
 		;;
 	reboot)
 		( sleep 2; reboot ) >/dev/null 2>&1 &
+		ok
+		;;
+	uplink_mac)
+		# the address a saved network sees; empty = its private one
+		json_load "$input" 2>/dev/null || { fail "bad request"; exit 0; }
+		json_get_var ssid ssid
+		json_get_var mac mac
+		mac="$(echo "$mac" | tr 'A-F-' 'a-f:')"
+		[ -z "$mac" ] || valid_mac "$mac" || { fail "Hardware address looks like aa:bb:cc:dd:ee:ff"; exit 0; }
+		if out="$("$UPLINK" mac "$ssid" "$mac" 2>&1)"; then ok; else fail "${out:-not a saved network}"; fi
+		;;
+	killswitch_set)
+		json_load "$input" 2>/dev/null || { fail "bad request"; exit 0; }
+		json_get_var on on
+		travel_section tunnel tunnel
+		uci set travel.tunnel.killswitch="$([ "$on" = 1 ] && echo 1 || echo 0)"
+		uci commit travel
+		/usr/libexec/travel-net >/dev/null 2>&1
+		ok
+		;;
+	bypass_set)
+		json_load "$input" 2>/dev/null || { fail "bad request"; exit 0; }
+		json_get_var mac mac
+		json_get_var on on
+		mac="$(echo "$mac" | tr 'A-F' 'a-f')"
+		valid_mac "$mac" || { fail "bad hardware address"; exit 0; }
+		travel_section tunnel tunnel
+		uci -q del_list travel.tunnel.bypass="$mac"
+		[ "$on" = 1 ] && uci add_list travel.tunnel.bypass="$mac"
+		uci commit travel
+		/usr/libexec/travel-net >/dev/null 2>&1
+		ok
+		;;
+	dns_set)
+		json_load "$input" 2>/dev/null || { fail "bad request"; exit 0; }
+		json_get_var encrypted encrypted
+		travel_section dns dns
+		uci set travel.dns.encrypted="$([ "$encrypted" = 1 ] && echo 1 || echo 0)"
+		uci commit travel
+		rm -f /tmp/travel-dns.blocked
+		( /usr/bin/home-tunnel guard ) >/dev/null 2>&1 &
+		ok
+		;;
+	guest_set)
+		json_load "$input" 2>/dev/null || { fail "bad request"; exit 0; }
+		json_get_var on on
+		json_get_var ssid ssid
+		json_get_var key key
+		[ "${#ssid}" -le 32 ] || { fail "Name is too long"; exit 0; }
+		if [ -n "$key" ] && { [ "${#key}" -lt 8 ] || [ "${#key}" -gt 63 ]; }; then
+			fail "Guest password must be 8 to 63 characters"; exit 0
+		fi
+		first="$(guest_sections | head -n 1)"
+		[ -n "$key" ] || key="$([ -n "$first" ] && uci -q get wireless."$first".key)"
+		[ "$on" != 1 ] || [ -n "$key" ] || { fail "Set a guest password first"; exit 0; }
+		if [ -z "$ssid" ]; then
+			ssid="$([ -n "$first" ] && uci -q get wireless."$first".ssid)"
+			[ -n "$ssid" ] || ssid="$(/usr/libexec/slate-panel-status wifi 2>/dev/null | sed -n 's/^ssid=//p' | cut -c1-26) Guest"
+		fi
+		for r in $(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-device$/\1/p"); do
+			g="guest_$r"
+			uci -q get wireless."$g" >/dev/null || {
+				uci set wireless."$g"=wifi-iface
+				uci set wireless."$g".device="$r"
+				uci set wireless."$g".mode='ap'
+				uci set wireless."$g".network='guest'
+				uci set wireless."$g".isolate='1'
+				uci set wireless."$g".encryption='sae-mixed'
+				uci set wireless."$g".ieee80211w='1'
+			}
+			uci set wireless."$g".ssid="$ssid"
+			[ -n "$key" ] && uci set wireless."$g".key="$key"
+			# a radar-channel uplink keeps every access point on that radio off
+			if [ "$on" = 1 ] && [ ! -f "/etc/slate-panel.apoff.$r" ]; then
+				uci set wireless."$g".disabled='0'
+			else
+				uci set wireless."$g".disabled='1'
+			fi
+		done
+		uci commit wireless
+		travel_section guest guest
+		uci set travel.guest.enabled="$([ "$on" = 1 ] && echo 1 || echo 0)"
+		uci commit travel
+		( sleep 1; wifi reload; /usr/libexec/travel-net force ) >/dev/null 2>&1 &
+		ok
+		;;
+	sqm_set)
+		json_load "$input" 2>/dev/null || { fail "bad request"; exit 0; }
+		json_get_var on on
+		travel_section sqm sqm
+		uci set travel.sqm.enabled="$([ "$on" = 1 ] && echo 1 || echo 0)"
+		uci commit travel
+		( /usr/libexec/travel-sqm apply ) >/dev/null 2>&1 &
+		ok
+		;;
+	sqm_measure)
+		[ -f /etc/config/sqm ] || { fail "SQM is not part of this firmware build."; exit 0; }
+		( /usr/libexec/travel-sqm measure ) >/dev/null 2>&1 &
 		ok
 		;;
 	update_status)

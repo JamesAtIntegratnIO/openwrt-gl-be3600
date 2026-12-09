@@ -9,7 +9,20 @@
 #           route (e.g. hotel and home both use 192.168.1.x), stop accepting
 #           home routes so the uplink keeps working; restore them when it no
 #           longer overlaps. Also pauses the tunnel while a hotel sign-in page
-#           is pending (see portal_guard).
+#           is pending (see portal_guard), picks the DNS the router uses
+#           (dns_apply) and refreshes the kill switch (/usr/libexec/travel-net).
+#
+# DNS, decided in one place (dns_apply):
+#   home    tunnel on and in use: HOME_DNS, or PUBLIC_DNS through the tunnel
+#   doh     otherwise, when encrypted DNS is on (uci travel.dns.encrypted,
+#           default 1): Cloudflare and Quad9 over HTTPS (https-dns-proxy on
+#           127.0.0.1:5053/5054), so the hotel cannot read or rewrite lookups
+#   uplink  the network's own DNS: while a sign-in page is pending, before the
+#           clock is set (TLS needs it), or where encrypted DNS is blocked
+#
+# Kill switch (uci travel.tunnel.killswitch, default 1): while the tunnel is
+# on, "no internet" never makes the router go direct; only a hotel sign-in
+# page does, so you can sign in.
 #
 # Settings: /etc/home-tunnel.conf (kept across upgrades, written by
 # travel-firstboot). Nothing about anyone's home network is in the image:
@@ -24,6 +37,7 @@
 
 CONF=/etc/home-tunnel.conf
 STATE=/etc/home-tunnel.state
+PORTAL=/tmp/home-tunnel.portal
 EXIT_NODE=
 HOME_DNS=
 HOME_ROUTES=
@@ -45,18 +59,96 @@ home_routes() {
 		grep -v -e ':' -e '^0\.0\.0\.0/0$' | sort -u
 }
 
-dns_home() {
-	local d
-	uci -q set dhcp.@dnsmasq[0].noresolv='1'
+DOH_SERVERS="127.0.0.1#5053 127.0.0.1#5054"
+DNSMODE=/tmp/travel-dns.mode
+DOHBLOCK=/tmp/travel-dns.blocked
+
+dns_set() {	# home | doh | uplink
+	local d servers=""
+	case "$1" in
+	home) servers="${HOME_DNS:-$PUBLIC_DNS}" ;;
+	doh) servers="$DOH_SERVERS" ;;
+	esac
 	uci -q delete dhcp.@dnsmasq[0].server
-	for d in ${HOME_DNS:-$PUBLIC_DNS}; do uci -q add_list dhcp.@dnsmasq[0].server="$d"; done
+	if [ -n "$servers" ]; then
+		uci -q set dhcp.@dnsmasq[0].noresolv='1'
+		for d in $servers; do uci -q add_list dhcp.@dnsmasq[0].server="$d"; done
+	else
+		uci -q set dhcp.@dnsmasq[0].noresolv='0'
+	fi
 	uci commit dhcp; /etc/init.d/dnsmasq reload
+	echo "$1" > "$DNSMODE"
 }
 
-dns_uplink() {
-	uci -q set dhcp.@dnsmasq[0].noresolv='0'
-	uci -q delete dhcp.@dnsmasq[0].server
-	uci commit dhcp; /etc/init.d/dnsmasq reload
+dns_current() {
+	local s
+	[ -s "$DNSMODE" ] && { cat "$DNSMODE"; return; }
+	s=" $(uci -q get dhcp.@dnsmasq[0].server) "
+	case "$s" in
+	*" 127.0.0.1#5053 "*) echo doh ;;
+	*) [ "$(uci -q get dhcp.@dnsmasq[0].noresolv)" = 1 ] && echo home || echo uplink ;;
+	esac
+}
+
+# which network we are on: default route's device, gateway and Wi-Fi name
+uplink_id() {
+	local dg
+	dg="$(ip -4 route show default 2>/dev/null | awk '$0 !~ /tailscale/ {
+		for (i = 1; i < NF; i++) { if ($i == "dev") d = $(i + 1); if ($i == "via") g = $(i + 1) }
+		print d "|" g; exit }')"
+	[ -n "$dg" ] || return 1
+	echo "$dg|$(iwinfo "${dg%%|*}" info 2>/dev/null | sed -n 's/.*ESSID: "\(.*\)"$/\1/p')"
+}
+
+doh_usable() {
+	local id b
+	[ "$(uci -q get travel.dns.encrypted || echo 1)" = 1 ] || return 1
+	pidof https-dns-proxy >/dev/null || return 1
+	[ -f /tmp/slate-panel.ntp ] || return 1		# TLS needs the right time
+	[ "$(sed -n 's/^state=//p' /tmp/slate-panel.portal 2>/dev/null)" = portal ] && return 1
+	id="$(uplink_id)" || return 1
+	b="$(cat "$DOHBLOCK" 2>/dev/null)"
+	[ -n "$b" ] && [ "${b#*|}" = "$id" ] && [ $(($(date +%s) - ${b%%|*})) -lt 1800 ] && return 1
+	return 0
+}
+
+# a made-up name must come back "no such name" through the new upstream
+doh_check() {
+	local n=0
+	while [ $n -lt 10 ]; do
+		nslookup "check-$(date +%s)-$n.example.com" 127.0.0.1 2>&1 | grep -q NXDOMAIN && return 0
+		sleep 3; n=$((n + 1))
+	done
+	return 1
+}
+
+doh_block() {
+	echo "$(date +%s)|$(uplink_id)" > "$DOHBLOCK"
+	log "encrypted DNS does not get through on this network: using its own DNS for now"
+}
+
+dns_apply() {
+	local want=uplink cur
+	cur="$(dns_current)"
+	# DNS stopped working on encrypted DNS while the internet still answers
+	if [ "$cur" = doh ] && [ "$(sed -n 's/^state=//p' /tmp/slate-panel.portal 2>/dev/null)" = offline ]; then
+		doh_block
+	fi
+	if [ "$(cat "$STATE" 2>/dev/null)" = on ] && [ ! -f "$PORTAL" ] && [ ! -f /tmp/home-tunnel.collision ]; then
+		want=home
+	elif doh_usable; then
+		want=doh
+	fi
+	if [ "$cur" = "$want" ]; then
+		echo "$want" > "$DNSMODE"
+		return 0
+	fi
+	dns_set "$want"
+	log "DNS now: $want"
+	if [ "$want" = doh ] && ! doh_check; then
+		doh_block
+		dns_set uplink
+	fi
 }
 
 # 0 if the uplink's own subnet overlaps any home route
@@ -68,7 +160,7 @@ uplink_collides() {
 	function ip2n(s,  a) { split(s, a, "."); return ((a[1]*256 + a[2])*256 + a[3])*256 + a[4] }
 	function lo(c,  p, b) { split(c, p, "/"); b = (p[2] == "" ? 32 : p[2]); return int(ip2n(p[1]) / 2^(32-b)) * 2^(32-b) }
 	function hi(c,  p, b) { split(c, p, "/"); b = (p[2] == "" ? 32 : p[2]); return lo(c) + 2^(32-b) - 1 }
-	$1 == "U" && $2 !~ /^192\.168\.111\./ && $2 !~ /^100\.64\./ { u[++nu] = $2 }
+	$1 == "U" && $2 !~ /^192\.168\.11[12]\./ && $2 !~ /^100\.64\./ { u[++nu] = $2 }
 	$1 == "T" { t[++nt] = $2 }
 	END { for (i = 1; i <= nu; i++) for (j = 1; j <= nt; j++)
 		if (lo(u[i]) <= hi(t[j]) && lo(t[j]) <= hi(u[i])) { print u[i] " overlaps " t[j]; found = 1 }
@@ -80,10 +172,11 @@ uplink_collides() {
 # slate-panel-portal reports a sign-in page or no internet on the Wi-Fi
 # uplink, go direct; once it reports ok, put the tunnel back. If the
 # tunnel itself is what breaks the internet (home unreachable), wait 30 min
-# before trying it again instead of flapping.
-PORTAL=/tmp/home-tunnel.portal
+# before trying it again instead of flapping. With the kill switch on, only a
+# sign-in page makes it go direct: "no internet" keeps the tunnel (and the
+# block) in place, and the tunnel comes back as soon as the internet works.
 portal_guard() {
-	local st now since node
+	local st now since node ks
 
 	if [ "$(cat "$STATE" 2>/dev/null)" != on ]; then
 		rm -f "$PORTAL" "$PORTAL.restored"
@@ -91,9 +184,11 @@ portal_guard() {
 	fi
 	st="$(sed -n 's/^state=//p' /tmp/slate-panel.portal 2>/dev/null)"
 	now="$(date +%s)"
+	ks="$(uci -q get travel.tunnel.killswitch || echo 1)"
 	case "$st" in
 	portal|offline)
 		[ -f "$PORTAL" ] && return
+		[ "$st" = offline ] && [ "$ks" = 1 ] && return
 		since="$(cat "$PORTAL.restored" 2>/dev/null)"
 		if [ -n "$since" ] && [ $((now - since)) -lt 600 ]; then
 			echo $((now + 1800)) > "$PORTAL"	# the tunnel broke it: hold off
@@ -101,16 +196,15 @@ portal_guard() {
 			echo 0 > "$PORTAL"
 		fi
 		tailscale set --exit-node=
-		dns_uplink
 		log "uplink reports '$st': tunnel paused, going direct"
 		;;
 	ok)
 		[ -f "$PORTAL" ] || return
-		[ "$now" -ge "$(cat "$PORTAL")" ] || return
+		[ "$ks" = 1 ] || [ "$now" -ge "$(cat "$PORTAL")" ] || return
+		node="$(exit_node)" || { log "no exit node configured or offered: staying direct"; return; }
 		rm -f "$PORTAL"
 		echo "$now" > "$PORTAL.restored"
-		node="$(exit_node)" || { log "no exit node configured or offered: staying direct"; return; }
-		tailscale set --exit-node="$node" --exit-node-allow-lan-access=true && dns_home
+		tailscale set --exit-node="$node" --exit-node-allow-lan-access=true
 		log "uplink has internet again: tunnel back on"
 		;;
 	esac
@@ -125,14 +219,16 @@ on)
 	}
 	tailscale set --accept-routes=true --exit-node="$node" --exit-node-allow-lan-access=true || exit 1
 	echo on > "$STATE"
-	dns_home
+	dns_apply
+	/usr/libexec/travel-net
 	log "home tunnel ON via $node"
 	;;
 off)
 	rm -f "$PORTAL" "$PORTAL.restored"
 	tailscale set --exit-node= || exit 1
 	echo off > "$STATE"
-	dns_uplink
+	dns_apply
+	/usr/libexec/travel-net
 	log "portal mode: tunnel OFF, hotel internet direct"
 	;;
 status)
@@ -142,23 +238,27 @@ status)
 	uplink_collides && echo "WARNING: hotel subnet overlaps a home route (home routes paused)"
 	;;
 guard)
+	# cron and the uplink hotplug both call this; one at a time
+	mkdir /tmp/home-tunnel.lock 2>/dev/null || exit 0
+	trap 'rmdir /tmp/home-tunnel.lock' EXIT
 	[ -x /usr/libexec/slate-panel-portal ] && /usr/libexec/slate-panel-portal
-	pidof tailscaled >/dev/null || exit 0
-	if out="$(uplink_collides)"; then
-		# act and log once per collision, not every minute
-		if [ "$(cat /tmp/home-tunnel.collision 2>/dev/null)" != "$out" ]; then
-			tailscale set --accept-routes=false
-			[ "$(cat "$STATE" 2>/dev/null)" = on ] && dns_uplink
-			echo "$out" > /tmp/home-tunnel.collision
-			log "route collision ($out): home subnet routes paused"
+	if pidof tailscaled >/dev/null; then
+		if out="$(uplink_collides)"; then
+			# act and log once per collision, not every minute
+			if [ "$(cat /tmp/home-tunnel.collision 2>/dev/null)" != "$out" ]; then
+				tailscale set --accept-routes=false
+				echo "$out" > /tmp/home-tunnel.collision
+				log "route collision ($out): home subnet routes paused"
+			fi
+		elif [ -f /tmp/home-tunnel.collision ]; then
+			rm -f /tmp/home-tunnel.collision
+			tailscale set --accept-routes=true
+			log "no collision any more: home subnet routes restored"
 		fi
-	elif [ -f /tmp/home-tunnel.collision ]; then
-		rm -f /tmp/home-tunnel.collision
-		tailscale set --accept-routes=true
-		[ "$(cat "$STATE" 2>/dev/null)" = on ] && dns_home
-		log "no collision any more: home subnet routes restored"
+		portal_guard
 	fi
-	portal_guard
+	dns_apply
+	/usr/libexec/travel-net
 	;;
 *)
 	echo "usage: home-tunnel on|off|status|guard" >&2; exit 2 ;;

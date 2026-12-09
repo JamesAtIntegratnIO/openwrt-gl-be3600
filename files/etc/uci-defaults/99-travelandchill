@@ -32,6 +32,73 @@ set travelmate.global.trm_iface='trm_wwan'
 set travelmate.global.trm_autoadd='0'
 EOF
 
+# --- Guest network: own subnet, internet only -------------------------------
+# Off until switched on from the travel page (which adds its access points,
+# one per radio, isolated). Guests reach the internet through the uplink
+# directly: never the home tunnel, the travel LAN, the tailnet or each other
+# (travel-net sends br-guest around the tunnel). DHCP and DNS from the router.
+uci -q delete network.guest_dev
+uci -q delete network.guest
+uci -q delete firewall.guest
+uci -q delete firewall.guest_wan
+uci -q delete firewall.guest_dhcp
+uci -q delete firewall.guest_dns
+uci -q batch <<'EOF2'
+set network.guest_dev=device
+set network.guest_dev.type='bridge'
+set network.guest_dev.name='br-guest'
+set network.guest_dev.bridge_empty='1'
+set network.guest=interface
+set network.guest.proto='static'
+set network.guest.device='br-guest'
+set network.guest.ipaddr='192.168.112.1'
+set network.guest.netmask='255.255.255.0'
+set dhcp.guest=dhcp
+set dhcp.guest.interface='guest'
+set dhcp.guest.start='100'
+set dhcp.guest.limit='100'
+set dhcp.guest.leasetime='4h'
+set firewall.guest=zone
+set firewall.guest.name='guest'
+add_list firewall.guest.network='guest'
+set firewall.guest.input='REJECT'
+set firewall.guest.output='ACCEPT'
+set firewall.guest.forward='REJECT'
+set firewall.guest_wan=forwarding
+set firewall.guest_wan.src='guest'
+set firewall.guest_wan.dest='wan'
+set firewall.guest_dhcp=rule
+set firewall.guest_dhcp.name='Allow-Guest-DHCP'
+set firewall.guest_dhcp.src='guest'
+set firewall.guest_dhcp.proto='udp'
+set firewall.guest_dhcp.dest_port='67'
+set firewall.guest_dhcp.family='ipv4'
+set firewall.guest_dhcp.target='ACCEPT'
+set firewall.guest_dns=rule
+set firewall.guest_dns.name='Allow-Guest-DNS'
+set firewall.guest_dns.src='guest'
+set firewall.guest_dns.proto='tcp udp'
+set firewall.guest_dns.dest_port='53'
+set firewall.guest_dns.target='ACCEPT'
+EOF2
+
+# --- Every device's DNS goes to the router -------------------------------------
+# A device with its own DNS server set (8.8.8.8 and the like) would skip the
+# ad blocker, and with the tunnel off send its lookups in plain text across
+# the hotel's network. Answer port 53 here instead, whatever address it asked.
+for z in lan guest; do
+	uci -q delete firewall.travel_dns_$z
+	uci -q batch <<EOF2
+set firewall.travel_dns_$z=redirect
+set firewall.travel_dns_$z.name='Travel-DNS-$z'
+set firewall.travel_dns_$z.src='$z'
+set firewall.travel_dns_$z.proto='tcp udp'
+set firewall.travel_dns_$z.src_dport='53'
+set firewall.travel_dns_$z.family='any'
+set firewall.travel_dns_$z.target='DNAT'
+EOF2
+done
+
 # --- Tailscale zone: LAN -> home allowed, nothing from the tailnet in -------
 uci -q delete firewall.tailscale
 uci -q delete firewall.lan_tailscale
@@ -85,9 +152,50 @@ uci -q add_list firewall."$WAN_ZONE".network='tether'
 # do not tell the hotel's DHCP server our name
 uci -q set network.wan.hostname='*'
 uci -q set network.trm_wwan.hostname='*'
-# DNS and DHCP answer on the travel LAN only
+# DNS and DHCP answer on the travel LAN and the guest network only
 uci -q delete dhcp.@dnsmasq[0].interface
 uci -q add_list dhcp.@dnsmasq[0].interface='lan'
+uci -q add_list dhcp.@dnsmasq[0].interface='guest'
+
+# --- Encrypted DNS: Cloudflare and Quad9 over HTTPS -----------------------------
+# The proxy only listens on 127.0.0.1:5053/5054. home-tunnel decides when
+# dnsmasq uses it (not while a sign-in page is pending, not while the tunnel
+# carries DNS), so the package must not touch dnsmasq itself. No heartbeat
+# lookups to the package author's domain, no canary answers (they would turn
+# off iCloud Private Relay on Apple devices), no DNS redirect of its own.
+if [ -f /etc/config/https-dns-proxy ]; then
+	uci -q get https-dns-proxy.config >/dev/null || uci set https-dns-proxy.config=main
+	while uci -q delete https-dns-proxy.@https-dns-proxy[0]; do :; done
+	uci -q batch <<'EOF2'
+set https-dns-proxy.config.dnsmasq_config_update='-'
+set https-dns-proxy.config.force_dns='0'
+set https-dns-proxy.config.heartbeat_domain='-'
+set https-dns-proxy.config.canary_domains_icloud='0'
+set https-dns-proxy.config.canary_domains_mozilla='0'
+EOF2
+	for r in 'https://cloudflare-dns.com/dns-query|1.1.1.1,1.0.0.1|5053' \
+		'https://dns.quad9.net/dns-query|9.9.9.9,149.112.112.112|5054'; do
+		sec="$(uci add https-dns-proxy https-dns-proxy)"
+		uci set https-dns-proxy."$sec".resolver_url="${r%%|*}"
+		r="${r#*|}"
+		uci set https-dns-proxy."$sec".bootstrap_dns="${r%%|*}"
+		uci set https-dns-proxy."$sec".listen_addr='127.0.0.1'
+		uci set https-dns-proxy."$sec".listen_port="${r#*|}"
+	done
+	/etc/init.d/https-dns-proxy enable
+fi
+
+# --- SQM: one queue, pointed at the uplink in use by /usr/libexec/travel-sqm ----
+if [ -f /etc/config/sqm ]; then
+	while uci -q delete sqm.@queue[0]; do :; done
+	uci -q batch <<'EOF2'
+set sqm.travel=queue
+set sqm.travel.enabled='0'
+set sqm.travel.qdisc='cake'
+set sqm.travel.script='piece_of_cake.qos'
+set sqm.travel.linklayer='none'
+EOF2
+fi
 # serial console asks for the root password
 uci -q set system.@system[0].ttylogin='1'
 # busybox crond logs every job start at err level; with a job every minute
@@ -187,6 +295,11 @@ grep -q 'home-tunnel guard' /etc/crontabs/root || \
 	echo '* * * * * /usr/bin/home-tunnel guard >/dev/null 2>&1' >> /etc/crontabs/root
 grep -q 'travel-lists' /etc/crontabs/root || \
 	echo '7,22,37,52 * * * * /usr/libexec/travel-lists >/dev/null 2>&1' >> /etc/crontabs/root
+# uplink health: move off a connected uplink that has no internet
+grep -q 'travel-uplinks' /etc/crontabs/root || \
+	echo '* * * * * /usr/libexec/travel-uplinks >/dev/null 2>&1' >> /etc/crontabs/root
+# kill switch / tunnel bypass / guest routing rules, before the LAN is up
+[ -x /etc/init.d/travel-net ] && /etc/init.d/travel-net enable
 # firmware self-update: daily check; installs by itself only where allowed
 grep -q 'travel-update' /etc/crontabs/root || \
 	echo '41 * * * * /usr/libexec/travel-update auto >/dev/null 2>&1' >> /etc/crontabs/root

@@ -1,0 +1,98 @@
+#!/bin/sh
+# travel-uplinks: when more than one uplink is connected, keep the internet on
+# one that really works. Run every minute from cron and when an uplink comes
+# up or goes.
+#
+# Normally the route metrics decide: cable (wan, 0) before phone (tether, 50)
+# before hotel Wi-Fi (trm_wwan, 100). But a connected uplink is not always a
+# working one: a hotel cable with no internet behind it, a phone with no
+# signal. Each connected uplink is probed through its own device (ping
+# 1.1.1.1 or 9.9.9.9, else HTTPS to 1.1.1.1). One that fails twice in a row
+# counts as down, and two good probes bring it back. When the preferred
+# uplink is down and another one works, a default route with metric 1
+# (protocol 211, ours) points at the working one; it goes away once the
+# preferred uplink works again or only one uplink is left.
+#
+#   travel-uplinks          check and act
+#   travel-uplinks status   print iface|device|good/bad|in use per uplink
+#
+# State: /tmp/travel-uplinks/ (the page and the side screen read "state").
+
+D=/tmp/travel-uplinks
+PROTO=211
+TRM="$(uci -q get travelmate.global.trm_iface)"; TRM="${TRM:-trm_wwan}"
+mkdir -p "$D"
+
+if [ "$1" = status ]; then
+	cat "$D/state" 2>/dev/null
+	exit 0
+fi
+
+mkdir "$D/lock" 2>/dev/null || exit 0
+trap 'rmdir "$D/lock"' EXIT
+
+reach() {
+	ping -c 1 -W 2 -I "$1" 1.1.1.1 >/dev/null 2>&1 ||
+	ping -c 1 -W 2 -I "$1" 9.9.9.9 >/dev/null 2>&1 ||
+	curl -s -m 5 --interface "$1" -o /dev/null https://1.1.1.1/ 2>/dev/null
+}
+
+override_off() {
+	while ip -4 route del default proto "$PROTO" 2>/dev/null; do :; done
+}
+
+# connected uplinks with a gateway, preferred first: "metric iface dev gw"
+for i in wan tether "$TRM"; do
+	st="$(ubus call network.interface."$i" status 2>/dev/null)" || continue
+	[ "$(echo "$st" | jsonfilter -e '@.up' 2>/dev/null)" = true ] || continue
+	dev="$(echo "$st" | jsonfilter -e '@.l3_device' 2>/dev/null)"
+	gw="$(echo "$st" | jsonfilter -e "@.route[@.target='0.0.0.0'].nexthop" 2>/dev/null | head -n 1)"
+	m="$(echo "$st" | jsonfilter -e '@.metric' 2>/dev/null)"
+	[ -n "$dev" ] && [ -n "$gw" ] || continue
+	echo "${m:-0} $i $dev $gw"
+done | sort -n > "$D/up"
+
+n="$(wc -l < "$D/up")"
+pick=""
+pref=""
+: > "$D/state.new"
+while read -r m i dev gw; do
+	[ -n "$pref" ] || pref="$i"
+	v="$(cat "$D/$i.v" 2>/dev/null)"; v="${v:-good}"
+	if [ "$n" -ge 2 ]; then
+		if reach "$dev" </dev/null; then
+			ok=$(($(cat "$D/$i.ok" 2>/dev/null || echo 0) + 1)); echo "$ok" > "$D/$i.ok"; echo 0 > "$D/$i.fail"
+			[ "$ok" -ge 2 ] && v=good
+		else
+			fail=$(($(cat "$D/$i.fail" 2>/dev/null || echo 0) + 1)); echo "$fail" > "$D/$i.fail"; echo 0 > "$D/$i.ok"
+			[ "$fail" -ge 2 ] && v=bad
+		fi
+	else
+		v=good; rm -f "$D/$i.ok" "$D/$i.fail"
+	fi
+	echo "$v" > "$D/$i.v"
+	[ -z "$pick" ] && [ "$v" = good ] && pick="$i $dev $gw"
+	echo "$i|$dev|$v" >> "$D/state.new"
+done < "$D/up"
+
+cur="$(ip -4 route show default proto "$PROTO" 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") print $(i + 1)}' | head -n 1)"
+if [ -z "$pick" ] || [ "${pick%% *}" = "$pref" ]; then
+	if [ -n "$cur" ]; then
+		override_off
+		logger -t travel-uplinks "back on the preferred uplink ($pref)"
+	fi
+	cur=""
+else
+	set -- $pick
+	if [ "$cur" != "$2" ]; then
+		override_off
+		ip -4 route add default via "$3" dev "$2" metric 1 proto "$PROTO" &&
+			logger -t travel-uplinks "$pref has no internet: using $1 ($2) instead"
+		cur="$2"
+	fi
+fi
+# in use = the device the override points at, else the preferred one
+awk -F'|' -v cur="$cur" -v pref="$pref" '{ use = (cur != "" ? $2 == cur : $1 == pref) ? 1 : 0; print $0 "|" use }' \
+	"$D/state.new" > "$D/state"
+rm -f "$D/state.new"
+exit 0

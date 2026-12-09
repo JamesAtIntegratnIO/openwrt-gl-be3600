@@ -232,7 +232,16 @@ dialog .actions { display:flex; gap:var(--s3); justify-content:flex-end; margin-
 			<div class="card">
 				<h2>Other ways online</h2>
 				<div class="row"><div class="ico" id="eth-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M5 4h14v9h-3v3H8v-3H5z"/><path d="M9 4v3M12 4v3M15 4v3M12 16v4" stroke-linecap="round"/></svg></div><div class="grow"><div class="name" id="eth-name">Cable in the WAN port</div><div class="sub" id="eth-sub"></div></div><span class="pill" id="eth-pill"></span></div>
-				<div class="row"><div class="ico" id="tet-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="7" y="2.500" width="10" height="19" rx="2.200"/><path d="M11 18.500h2" stroke-linecap="round"/></svg></div><div class="grow"><div class="name" id="tet-name">Phone by USB</div><div class="sub">Plug a phone into the USB port and turn on its USB tethering.</div></div><span class="pill" id="tet-pill">Not connected</span></div>
+				<div class="row"><div class="ico" id="tet-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="7" y="2.500" width="10" height="19" rx="2.200"/><path d="M11 18.500h2" stroke-linecap="round"/></svg></div><div class="grow"><div class="name" id="tet-name">Phone by USB</div><div class="sub" id="tet-sub">Plug a phone into the USB port and turn on its USB tethering.</div></div><span class="pill" id="tet-pill">Not connected</span></div>
+				<div class="sub" id="fail-sub" style="margin-top:12px">With more than one connected, the router checks each one every minute and moves off one that has no internet.</div>
+			</div>
+
+			<div class="card" id="sqm-card">
+				<h2>Smooth video calls</h2>
+				<div class="sub">Busy hotel and phone links make calls stutter whenever something big downloads. The router can measure this network once, then keep its speed just under that so calls stay smooth.</div>
+				<div class="row" style="margin-top:12px"><div class="grow"><div class="name" id="sqm-name"></div><div class="sub" id="sqm-sub"></div></div>
+					<button type="button" id="sqm-go">Measure</button>
+					<button type="button" class="switch" id="sqm-on" role="switch" aria-checked="false" aria-label="Smooth video calls"></button></div>
 			</div>
 		</section>
 
@@ -249,6 +258,16 @@ dialog .actions { display:flex; gap:var(--s3); justify-content:flex-end; margin-
 				<h2>Bands</h2>
 				<div id="radios"></div>
 			</div>
+			<form class="card" id="guestform">
+				<h2>Guest network</h2>
+				<div class="row"><div class="grow"><div class="name" id="g-title">Guest Wi-Fi</div><div class="sub" id="g-sub">For other people's devices or a TV stick: internet only. Guests never use the home tunnel and can't see your devices or each other.</div></div>
+					<button type="button" class="switch" id="g-on" role="switch" aria-checked="false" aria-label="Guest network"></button></div>
+				<label for="g-ssid">Guest network name</label>
+				<input id="g-ssid" type="text" maxlength="32" autocomplete="off">
+				<label for="g-key">Guest password, at least 8 characters</label>
+				<div class="pwwrap"><input id="g-key" type="password" minlength="8" maxlength="63" autocomplete="off"><button type="button" data-show="g-key">Show</button></div>
+				<div style="margin-top:14px"><button class="primary">Save</button></div>
+			</form>
 			<form class="card" id="wifiform">
 				<h2>Name and password</h2>
 				<label for="w-name">Network name</label>
@@ -267,7 +286,8 @@ dialog .actions { display:flex; gap:var(--s3); justify-content:flex-end; margin-
 
 		<section data-tab="clients" class="hidden">
 			<div class="head"><h1>Clients</h1><span class="pill" id="cli-pill"></span></div>
-			<div class="card"><div id="devices"></div></div>
+			<div class="card"><div id="devices"></div>
+				<div class="sub" id="cli-note" style="margin-top:12px">Skip tunnel: that device goes straight out the local internet even while the home tunnel is on, for example a work laptop with its own VPN. It can't reach home addresses.</div></div>
 		</section>
 
 		<section data-tab="vpn" class="hidden cols">
@@ -280,11 +300,16 @@ dialog .actions { display:flex; gap:var(--s3); justify-content:flex-end; margin-
 					<span class="pill" id="tun-pill"></span>
 					<button class="switch" id="tun" role="switch" aria-checked="false" aria-label="Home tunnel"></button>
 				</div>
+				<div class="row"><div class="ico" id="ks-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="1.500"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></div>
+					<div class="grow"><div class="name">Kill switch</div><div class="sub" id="ks-sub"></div></div>
+					<span class="pill" id="ks-pill"></span>
+					<button class="switch" id="ks" role="switch" aria-checked="false" aria-label="Kill switch"></button></div>
 				<div class="row"><div class="ico" id="ts-ico"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="5" r="2" opacity=".35"/><circle cx="12" cy="5" r="2" opacity=".35"/><circle cx="19" cy="5" r="2" opacity=".35"/><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/><circle cx="5" cy="19" r="2" opacity=".35"/><circle cx="12" cy="19" r="2"/><circle cx="19" cy="19" r="2" opacity=".35"/></svg></div><div class="grow"><div class="name" id="ts-name"></div><div class="sub">Tailscale carries the home tunnel. Devices here reach home addresses whenever it is connected, tunnel on or off.</div></div><span class="pill" id="ts-pill"></span></div>
 			</div>
 			<div class="card">
 				<h2>Protection on this network</h2>
 				<div class="row"><div class="ico" id="fw-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.500-3.300 7.800-8 9-4.700-1.200-8-4.500-8-9V6z"/></svg></div><div class="grow"><div class="name" id="fw-name"></div><div class="sub" id="fw-sub"></div></div><span class="pill" id="fw-pill"></span></div>
+				<div class="row"><div class="ico" id="dns-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.500"/><path d="M16 16l4.500 4.500"/></svg></div><div class="grow"><div class="name">Private lookups (encrypted DNS)</div><div class="sub" id="dns-sub"></div></div><button class="switch" id="dns" role="switch" aria-checked="false" aria-label="Encrypted DNS"></button></div>
 				<div class="row"><div class="ico" id="ban-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M5.600 5.600l12.800 12.800"/></svg></div><div class="grow"><div class="name">Block known attackers</div><div class="sub" id="ban-sub"></div></div><button class="switch" id="ban" role="switch" aria-checked="false" aria-label="Block known attackers"></button></div>
 				<div class="row"><div class="ico" id="adb-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 5h16M7 12h10M10 19h4"/></svg></div><div class="grow"><div class="name">Block ads and trackers</div><div class="sub" id="adb-sub"></div></div><button class="switch" id="adb" role="switch" aria-checked="false" aria-label="Block ads and trackers"></button></div>
 				<div class="foot"><div class="sub" id="lists-sub"></div><button id="lists-go">Update now</button></div>
@@ -359,13 +384,17 @@ dialog .actions { display:flex; gap:var(--s3); justify-content:flex-end; margin-
 	<form method="dialog" id="joinform">
 		<h1 id="j-ssid" style="font-size:18px;word-break:break-word"></h1>
 		<div id="j-keywrap"><label for="j-key">Wi-Fi password</label><div class="pwwrap"><input id="j-key" type="password" minlength="8" maxlength="63" autocomplete="off"><button type="button" data-show="j-key">Show</button></div></div>
-		<details style="margin-top:12px"><summary class="sub">Hotel limits devices or already knows your phone?</summary>
-			<label for="j-mac">Present this hardware address (optional)</label>
-			<input id="j-mac" type="text" placeholder="aa:bb:cc:dd:ee:ff" pattern="([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}" autocomplete="off" autocapitalize="off">
-			<div class="sub" style="margin-top:6px">The router appears to this network as that device. Use the Wi-Fi address of a phone that has already signed in, and take that phone off the hotel Wi-Fi. Left empty, the router shows each network its own private address.</div>
-		</details>
+		<div id="j-macwrap"><div id="j-macbox"></div></div>
 		<div class="sub" id="j-note" style="margin-top:10px"></div>
 		<div class="actions"><button type="button" id="j-cancel">Cancel</button><button class="primary" id="j-go">Join</button></div>
+	</form>
+</dialog>
+<dialog id="macdlg">
+	<form method="dialog" id="macform">
+		<h1 id="m-ssid" style="font-size:18px;word-break:break-word"></h1>
+		<div class="sub" id="m-now" style="margin-top:6px"></div>
+		<div id="m-macbox"></div>
+		<div class="actions"><button type="button" id="m-cancel">Cancel</button><button class="primary" id="m-go">Save</button></div>
 	</form>
 </dialog>
 <dialog id="askdlg">
@@ -422,6 +451,57 @@ function ago(then, now) {
 	return s < 3600 ? "less than an hour ago" : s < 86400 ? Math.floor(s / 3600) + " h ago" : Math.floor(s / 86400) + " d ago";
 }
 function num(n) { return Number(n || 0).toLocaleString("en-US"); }
+function mono(t) { return el("span", { class: "mono" }, String(t)); }
+function bytes(n) { n = Number(n || 0); return n >= 1e9 ? (n / 1e9).toFixed(1) + " GB" : Math.round(n / 1e6) + " MB"; }
+function mbit(k) { k = Number(k || 0) / 1000; return k < 10 ? k.toFixed(1) : String(Math.round(k)); }
+
+/* --- the hardware address an uplink sees ---------------------------------- */
+const MAC_RE = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/;
+/* second hex digit 2, 6, a or e: a made-up ("private") address */
+function isPrivateMac(mac) { return /^.[26ae]/i.test(mac || ""); }
+function macPicker(box, cur) {
+	const mode = el("select", { "aria-label": "Address this network sees" },
+		el("option", { value: "private" }, "Private for this network (recommended)"),
+		el("option", { value: "device" }, "Copy a device connected here"),
+		el("option", { value: "type" }, "Type an address"));
+	const devs = (st.devices || []).filter((d) => !d.guest);
+	const dev = el("select", { "aria-label": "Device to copy", style: "margin-top:8px" });
+	devs.forEach((d) => dev.append(el("option", { value: d.mac }, (d.name && d.name !== "*" ? d.name : "Unnamed device") + "  " + d.mac)));
+	if (!devs.length) dev.append(el("option", { value: "" }, "No devices connected"));
+	const typed = el("input", { type: "text", placeholder: "aa:bb:cc:dd:ee:ff", autocomplete: "off", autocapitalize: "off", spellcheck: "false", "aria-label": "Address", style: "margin-top:8px" });
+	const help = el("div", { class: "sub", style: "margin-top:8px" });
+	box.replaceChildren(el("label", {}, "Address this network sees"), mode, dev, typed, help);
+	function sync() {
+		dev.classList.toggle("hidden", mode.value !== "device");
+		typed.classList.toggle("hidden", mode.value !== "type");
+		const picked = mode.value === "device" ? dev.value : "";
+		const text = {
+			private: ["The router makes up an address for this network alone and keeps it, so a sign-in still counts when you come back, and two hotels can't tell it's the same router."],
+			device: [picked && isPrivateMac(picked)
+				? "This device uses a private address on this router's Wi-Fi, which is not the one it used on the hotel's. For a phone, choose Type an address instead."
+				: "For devices that use the same address everywhere, like TV sticks and consoles. Take that device off the hotel Wi-Fi afterwards."],
+			type: ["For a hotel that limits devices per room, or one you already signed in or paid on with another device. Phones and laptops use a different address on each network, so copy the one for this network. ",
+				el("b", {}, "iPhone:"), " Settings > Wi-Fi > \u24d8 next to the network > Private Wi-Fi Address. ",
+				el("b", {}, "Android:"), " Settings > Wi-Fi > the network > Privacy or Device MAC. ",
+				el("b", {}, "Mac:"), " System Settings > Wi-Fi > Details next to the network. ",
+				el("b", {}, "Windows:"), " the network's Wi-Fi properties > Physical address. ",
+				"Then take that device off the hotel Wi-Fi so two devices don't share one address."] }[mode.value];
+		help.replaceChildren(...text);
+	}
+	mode.addEventListener("change", sync);
+	dev.addEventListener("change", sync);
+	if (cur && !cur.private) {
+		if (devs.some((d) => d.mac === cur.mac)) { mode.value = "device"; dev.value = cur.mac; }
+		else { mode.value = "type"; typed.value = cur.mac; }
+	}
+	sync();
+	/* "" = the private one, an address, or null when what was typed isn't one */
+	box.read = () => {
+		if (mode.value === "private") return "";
+		const v = (mode.value === "device" ? dev.value : typed.value).trim().toLowerCase().replace(/-/g, ":");
+		return MAC_RE.test(v) ? v : null;
+	};
+}
 document.querySelectorAll("[data-show]").forEach((b) => b.addEventListener("click", () => {
 	const i = $(b.dataset.show), show = i.type === "password";
 	i.type = show ? "text" : "password"; b.textContent = show ? "Hide" : "Show";
@@ -545,10 +625,21 @@ function render() {
 
 	/* ethernet */
 	const wan = st.wan || {};
-	$("eth-sub").replaceChildren(...(wan.ip ? ["Address ", el("span", { class: "mono" }, wan.ip)] : ["Nothing plugged in, or no address yet."]));
-	pill($("eth-pill"), wan.ip ? (st.uplink === "Wired" ? "In use" : "Standby") : "Not connected", wan.ip ? "green" : "");
-	ico("eth-ico", wan.ip ? "green" : "");
+	const hl = st.health || {}, hbad = (k) => /^bad/.test(hl[k] || ""), huse = (k) => /inuse/.test(hl[k] || "");
+	$("eth-sub").replaceChildren(...(wan.ip ? ["Address ", mono(wan.ip), hbad("wan") ? ". Connected, but nothing answers behind it." : ""] : ["Nothing plugged in, or no address yet."]));
+	pill($("eth-pill"), !wan.ip ? "Not connected" : hbad("wan") ? "No internet" : st.uplink === "Wired" ? "In use" : "Standby",
+		!wan.ip ? "" : hbad("wan") ? "amber" : "green");
+	ico("eth-ico", wan.ip ? (hbad("wan") ? "amber" : "green") : "");
 	ico("tet-ico", st.uplink === "Phone tether" ? "green" : "");
+	const tet = st.tether || {};
+	$("tet-sub").textContent = tet.present
+		? "Used " + bytes((tet.rx || 0) + (tet.tx || 0)) + " of phone data since it was plugged in. Block lists don't refresh over a phone."
+		: "Plug a phone into the USB port and turn on its USB tethering. iPhone and Android both work.";
+	const upName = { wan: "The cable", tether: "The phone", trm_wwan: "The hotel Wi-Fi" };
+	const usedK = Object.keys(hl).find(huse), badK = Object.keys(hl).filter(hbad);
+	$("fail-sub").textContent = usedK && badK.length && !badK.includes(usedK)
+		? badK.map((k) => upName[k] || k).join(" and ") + " has no internet, so the router is using " + (upName[usedK] || usedK).replace(/^T/, "t") + " instead. It switches back once it works again."
+		: "With more than one connected, the router checks each one every minute and moves off one that has no internet.";
 	ico("rep-ico", wifiUp ? "green" : "");
 
 	/* repeater */
@@ -565,21 +656,38 @@ function render() {
 		wifiUp ? st.uplink : staSsid ? staSsid : "Not connected to a Wi-Fi network");
 	const repIp = (st.repeater || {}).ip;	/* figures and addresses are set in mono */
 	$("rep-sub").replaceChildren(...(pending ? ["Router says: " + (st.travelmate || "starting") + ". This can take a minute."] :
-		wifiUp ? ["Address ", repIp ? el("span", { class: "mono" }, repIp) : "pending"] :
+		wifiUp ? ["Address ", repIp ? mono(repIp) : "pending", ...(st.repeater_mac ? [". Seen by this network as ", mono(st.repeater_mac)] : [])] :
 		staSsid ? ["Connected as a standby", ...(repIp ? [" (address ", el("span", { class: "mono" }, repIp), ")"] : []), ". The cable is in use while it is plugged in."] :
 		["Scan to join a hotel network or a phone hotspot."]));
 	$("rep-bars").replaceChildren(wifiUp ? bars(st.bars) : "");
 	const sl = $("savedlist");
 	sl.replaceChildren();
-	(st.saved || []).forEach((ssid) => {
-		const here = ssid === staSsid || (wifiUp && ssid === st.uplink);
-		sl.append(el("div", { class: "row" },
-			el("div", { class: "grow name" }, ssid),
-			here ? el("span", { class: "pill green" }, "Connected") : el("button", { onclick: () => askJoin({ ssid, radio: "", flag: "saved" }) }, "Join"),
-			el("button", { class: "ghost", onclick: () => forget(ssid) }, "Forget")));
+	(st.saved || []).forEach((n) => {
+		const ssid = n.ssid, here = ssid === staSsid || (wifiUp && ssid === st.uplink);
+		sl.append(el("div", { class: "row wrap" },
+			el("div", { class: "grow" }, el("div", { class: "name" }, ssid),
+				el("div", { class: "sub" }, ...(n.private ? ["Private address"] : ["Shows itself as ", mono(n.mac)]))),
+			el("div", { class: "row", style: "gap:6px" },
+				here ? el("span", { class: "pill green" }, "Connected") : el("button", { onclick: () => askJoin({ ssid, radio: "", flag: "saved" }) }, "Join"),
+				el("button", { class: "ghost", onclick: () => askMac(n) }, "Address"),
+				el("button", { class: "ghost", onclick: () => forget(ssid) }, "Forget"))));
 	});
 	$("saved").classList.toggle("hidden", !(st.saved || []).length);
-	pill($("tet-pill"), st.uplink === "Phone tether" ? "In use" : "Not connected", st.uplink === "Phone tether" ? "green" : "");
+	pill($("tet-pill"), st.uplink === "Phone tether" ? "In use" : !tet.present ? "Not connected" : hbad("tether") ? "No internet" : "Standby",
+		st.uplink === "Phone tether" ? "green" : tet.present && hbad("tether") ? "amber" : "");
+
+	/* smooth calls (SQM) */
+	const q = st.sqm || {};
+	$("sqm-card").classList.toggle("hidden", !q.installed);
+	const qn = q.network || "";
+	$("sqm-name").textContent = !qn ? "Not connected" : qn === "phone" ? "Phone by USB" : qn.startsWith("wifi:") ? qn.slice(5) : "Cable";
+	$("sqm-sub").replaceChildren(...(q.measuring ? [el("span", { class: "spin" }), "Measuring this network, about 30 seconds\u2026"]
+		: q.phase === "error" ? ["Measuring failed: " + (q.error || "no answer") + ". Try again in a moment."]
+		: q.down ? [(q.enabled && q.active ? "Smoothing on: kept to " : "Measured: ") , mono(mbit(q.down)), " down, ", mono(mbit(q.up)), " up Mbit/s."]
+		: ["Not measured on this network yet." + (q.enabled ? " Smoothing starts after a measurement." : "")]));
+	$("sqm-go").textContent = q.down ? "Measure again" : "Measure";
+	$("sqm-go").disabled = !!q.measuring || !qn;
+	$("sqm-on").setAttribute("aria-checked", String(!!q.enabled));
 
 	/* wireless */
 	$("w-ssid").textContent = st.wifi_ssid || "Wi-Fi is not set up";
@@ -595,15 +703,27 @@ function render() {
 				el("div", { class: "sub" }, r.enabled ? "Channel " + (r.channel || "?") : "Off")), sw));
 	});
 
+	/* guest network */
+	const g = st.guest || {};
+	$("g-on").setAttribute("aria-checked", String(!!g.enabled));
+	const gn = (st.devices || []).filter((d) => d.guest && d.via).length;
+	$("g-title").textContent = g.enabled ? "Guest Wi-Fi is on" : "Guest Wi-Fi";
+	$("g-sub").textContent = (g.enabled ? gn + (gn === 1 ? " guest" : " guests") + " connected. " : "") +
+		"For other people's devices or a TV stick: internet only. Guests never use the home tunnel and can't see your devices or each other.";
+	if (document.activeElement !== $("g-ssid") && !$("g-ssid").dataset.dirty) $("g-ssid").value = g.ssid || (st.wifi_ssid ? st.wifi_ssid.slice(0, 26) + " Guest" : "");
+	if (document.activeElement !== $("g-key") && !$("g-key").dataset.dirty) $("g-key").value = g.key || "";
+
 	/* clients */
 	const dv = $("devices");
 	dv.replaceChildren();
 	pill($("cli-pill"), (st.devices || []).filter((d) => d.via).length + " on Wi-Fi now", "blue");
 	if (!(st.devices || []).length) dv.append(el("div", { class: "sub" }, "No devices have connected yet."));
-	(st.devices || []).forEach((d) => dv.append(el("div", { class: "row" },
+	(st.devices || []).forEach((d) => dv.append(el("div", { class: "row wrap" },
 		el("div", { class: "grow" }, el("div", { class: "name" }, d.name && d.name !== "*" ? d.name : "Unnamed device"),
 			el("div", { class: "sub mono" }, d.ip + " · " + d.mac)),
-		el("span", { class: "pill " + (d.via ? "blue" : "") }, d.via ? bandName(d.via) : "Cable or away"))));
+		d.guest ? el("span", { class: "pill" }, "Guest") : d.bypass ? el("span", { class: "pill" }, "Skips tunnel") : "",
+		el("span", { class: "pill " + (d.via ? "blue" : "") }, d.via ? bandName(d.via) : "Cable or away"),
+		d.guest ? "" : el("button", { class: "ghost", onclick: () => setBypass(d, !d.bypass) }, d.bypass ? "Use tunnel" : "Skip tunnel"))));
 
 	/* vpn */
 	const on = st.mode === "on";
@@ -618,6 +738,26 @@ function render() {
 		{ home: "pass", down: "red", paused: "amber", off: "", signin: "amber", direct: "amber" }[st.tunnel]);
 	ico("tun-ico", { home: "green", down: "red", paused: "amber", signin: "amber", direct: "amber" }[st.tunnel]);
 	pill($("sec-pill"), st.tunnel === "home" ? "Protected" : "", "pass");
+	const blocking = !!st.ks_blocking && st.tunnel !== "home";
+	$("ks").setAttribute("aria-checked", String(!!st.killswitch));
+	$("ks-sub").textContent = !st.killswitch ? "Off. If the tunnel drops, devices fall back to this network's internet."
+		: blocking ? "Blocking: the tunnel is on but not connected, so devices wait instead of using this network directly."
+		: "While the tunnel is on, nothing leaves except through it. If it drops, devices wait instead of going direct. Sign-in pages still open.";
+	pill($("ks-pill"), blocking ? "Blocking" : "", "amber");
+	ico("ks-ico", st.killswitch ? (blocking ? "amber" : "green") : "");
+	const dn = st.dns || {};
+	$("dns").setAttribute("aria-checked", String(!!dn.encrypted));
+	$("dns").disabled = !dn.installed;
+	$("dns-sub").textContent = !dn.installed ? "Not part of this firmware build yet."
+		: dn.mode === "home" ? "Lookups go through the home tunnel."
+		: dn.mode === "doh" ? "Lookups go to Cloudflare and Quad9, encrypted, so this network can't read or change them. Devices with their own DNS setting get answered by the router too."
+		: !dn.encrypted ? "Off. Lookups use this network's own DNS, which it can read."
+		: st.tunnel === "signin" ? "Using this network's DNS until you're signed in."
+		: dn.blocked ? "This network blocks encrypted DNS, so its own is in use for now. Turn on the home tunnel to hide lookups."
+		: !dn.clock ? "Waiting for the router's clock to be set, then lookups switch to encrypted."
+		: !st.uplink ? "Encrypted once the router is online."
+		: "Switching to encrypted lookups\u2026";
+	ico("dns-ico", dn.mode === "doh" || dn.mode === "home" ? "green" : "");
 	const pr = st.protect || {}, hidden = pr.wan_input === "DROP";
 	$("fw-name").textContent = hidden ? "Hidden from this network" : "Closed to this network";
 	$("fw-sub").textContent = hidden ? "The router answers nothing from the hotel side, not even a ping, and does not announce its name."
@@ -740,7 +880,8 @@ function askJoin(n) {
 	joining = n;
 	$("j-ssid").textContent = n.ssid;
 	$("j-key").value = "";
-	$("j-mac").value = "";
+	$("j-macwrap").classList.toggle("hidden", n.flag === "saved");
+	if (n.flag !== "saved") macPicker($("j-macbox"), null);
 	$("j-key").required = n.flag === "locked";
 	$("j-keywrap").classList.toggle("hidden", n.flag !== "locked");
 	$("j-note").textContent = n.flag === "open" ? "Open network. If it has a sign-in page, it opens once you're connected." :
@@ -748,9 +889,11 @@ function askJoin(n) {
 	$("joindlg").showModal();
 }
 $("j-cancel").addEventListener("click", () => $("joindlg").close());
-$("joinform").addEventListener("submit", async () => {
+$("joinform").addEventListener("submit", async (ev) => {
+	const mac = joining.flag === "saved" ? "" : $("j-macbox").read();
+	if (mac === null) { ev.preventDefault(); toast("That address doesn't look like aa:bb:cc:dd:ee:ff."); return; }
 	try {
-		const r = await call("join", { ssid: joining.ssid, radio: joining.radio, key: $("j-key").value, mac: $("j-mac").value.trim() });
+		const r = await call("join", { ssid: joining.ssid, radio: joining.radio, key: $("j-key").value, mac });
 		if (r.ok) {
 			joinWait = { ssid: joining.ssid, until: Date.now() + 120000 };
 			$("nets").replaceChildren();
@@ -759,6 +902,77 @@ $("joinform").addEventListener("submit", async () => {
 		} else toast(r.error);
 	} catch (e) { toast("Could not join: " + e.message); }
 	$("j-key").value = "";
+});
+let macFor = null;
+function askMac(n) {
+	macFor = n;
+	$("m-ssid").textContent = n.ssid;
+	$("m-now").replaceChildren(n.private ? "Now: its private address " : "Now: ", mono(n.mac));
+	macPicker($("m-macbox"), n);
+	$("macdlg").showModal();
+}
+$("m-cancel").addEventListener("click", () => $("macdlg").close());
+$("macform").addEventListener("submit", async (ev) => {
+	const mac = $("m-macbox").read();
+	if (mac === null) { ev.preventDefault(); toast("That address doesn't look like aa:bb:cc:dd:ee:ff."); return; }
+	try {
+		const r = await call("uplink_mac", { ssid: macFor.ssid, mac });
+		const here = macFor.ssid === st.uplink;
+		toast(!r.ok ? r.error : here ? "Saved. Rejoining " + macFor.ssid + " with the new address\u2026" : "Saved. Used next time the router joins it.");
+	} catch (e) { toast("Could not save: " + e.message); }
+	refresh();
+});
+async function setBypass(d, on) {
+	const r = await call("bypass_set", { mac: d.mac, on });
+	toast(!r.ok ? r.error : on ? (d.name || d.mac) + " now skips the home tunnel." : (d.name || d.mac) + " uses the home tunnel again.");
+	refresh();
+}
+$("ks").addEventListener("click", async () => {
+	const on = $("ks").getAttribute("aria-checked") !== "true";
+	if (!on && !await ask("Turn off the kill switch?", "If the home tunnel drops, devices then use this network's internet directly, where it can see what they do.", "Turn off")) return;
+	$("ks").setAttribute("aria-checked", String(on));
+	await call("killswitch_set", { on });
+	toast(on ? "Kill switch on." : "Kill switch off.");
+	setTimeout(refresh, 1500);
+});
+$("dns").addEventListener("click", async () => {
+	const on = $("dns").getAttribute("aria-checked") !== "true";
+	$("dns").setAttribute("aria-checked", String(on));
+	await call("dns_set", { encrypted: on });
+	toast(on ? "Switching to encrypted lookups\u2026" : "Encrypted lookups off.");
+	setTimeout(refresh, 4000);
+});
+$("sqm-go").addEventListener("click", async () => {
+	const phone = st.uplink === "Phone tether";
+	if (!await ask("Measure this network?", (phone ? "This uses about 35 MB of phone data. " : "") +
+		"Takes about 30 seconds, and everything else slows down while it runs. Smoothing then turns on for this network.", "Measure")) return;
+	const r = await call("sqm_measure");
+	if (!r.ok) { toast(r.error); return; }
+	st.sqm = Object.assign({}, st.sqm, { measuring: true }); render();
+	setTimeout(refresh, 2000);
+});
+$("sqm-on").addEventListener("click", async () => {
+	const on = $("sqm-on").getAttribute("aria-checked") !== "true";
+	$("sqm-on").setAttribute("aria-checked", String(on));
+	await call("sqm_set", { on });
+	toast(on ? "Smoothing on for measured networks." : "Smoothing off.");
+	setTimeout(refresh, 2000);
+});
+for (const id of ["g-ssid", "g-key"]) $(id).addEventListener("input", () => { $(id).dataset.dirty = "1"; });
+async function saveGuest(on) {
+	const r = await call("guest_set", { on, ssid: $("g-ssid").value.trim(), key: $("g-key").value });
+	if (r.ok) { delete $("g-ssid").dataset.dirty; delete $("g-key").dataset.dirty; toast(on ? "Guest Wi-Fi is starting\u2026" : "Guest Wi-Fi is off."); }
+	else toast(r.error);
+	setTimeout(refresh, 5000);
+	return r.ok;
+}
+$("g-on").addEventListener("click", async () => {
+	const on = $("g-on").getAttribute("aria-checked") !== "true";
+	if (await saveGuest(on)) $("g-on").setAttribute("aria-checked", String(on));
+});
+$("guestform").addEventListener("submit", async (ev) => {
+	ev.preventDefault();
+	saveGuest(!!(st.guest || {}).enabled);
 });
 async function forget(ssid) {
 	if (!await ask("Forget " + ssid + "?", "The router stops joining it and drops its password.", "Forget")) return;
@@ -900,13 +1114,20 @@ function demo(method) {
 		tunnel: (location.search.match(/t=(\w+)/) || [])[1] || "home", mode: "on", uplink: "Marriott_Guest", bars: 3, clients: 3, tailscale: "Running", clash: "",
 		hostname: "travelandchill", version: "OpenWrt SNAPSHOT (travel build)", uptime: 93784, load: "0.08",
 		mem_total: 901120, mem_free: 614400, temp: 49, brightness: 5, screen_timeout: 60, pin_set: true, wifi_ssid: "TravelAndChill",
-		wan: { ip: "", up: false }, repeater: { ip: "10.44.3.118" },
+		wan: { ip: "10.0.0.57", up: true }, repeater: { ip: "10.44.3.118" },
 		radios: [{ radio: "radio0", band: "2g", ssid: "TravelAndChill", enabled: true, channel: "6" },
 			{ radio: "radio1", band: "5g", ssid: "TravelAndChill", enabled: true, channel: "36" }],
 		devices: [{ name: "pixel-9", ip: "192.168.111.141", mac: "02:00:00:00:00:01", via: "5g" },
 			{ name: "work-laptop", ip: "192.168.111.150", mac: "02:00:00:00:00:02", via: "5g" },
-			{ name: "kindle", ip: "192.168.111.162", mac: "02:00:00:00:00:03", via: "2g" }],
-		saved: ["Marriott_Guest", "Phone hotspot"], wifi_security: "mixed",
+			{ name: "kindle", ip: "192.168.111.162", mac: "02:00:00:00:00:03", via: "2g" },
+			{ name: "work-laptop-2", ip: "192.168.111.151", mac: "8c:85:90:12:34:56", via: "5g", bypass: true },
+			{ name: "fire-tv", ip: "192.168.112.120", mac: "44:65:0d:aa:bb:cc", via: "5g", guest: true }],
+		saved: [{ ssid: "Marriott_Guest", mac: "3a:91:5e:0c:77:12", private: true }, { ssid: "Phone hotspot", mac: "f2:18:9c:40:aa:05", private: false }], wifi_security: "mixed",
+		repeater_mac: "3a:91:5e:0c:77:12", tether: { present: true, rx: 412000000, tx: 38000000 },
+		health: { wan: "bad", tether: "good", trm_wwan: "good,inuse" }, killswitch: true, ks_blocking: true,
+		dns: { installed: true, encrypted: true, mode: "home", blocked: false, clock: true },
+		guest: { enabled: true, ssid: "TravelAndChill Guest", key: "guest-pass-42" },
+		sqm: { installed: true, enabled: true, active: true, network: "wifi:Marriott_Guest", down: 38250, up: 8500, measuring: false, phase: "done" },
 		protect: { banip: true, banip_installed: true, banip_status: "active", banip_count: 148213, adblock: true, adblock_installed: true,
 			adblock_status: "enabled", adblock_count: 412907, lists_updated: 1796600000, now: 1796611000, updating: false, wan_input: "DROP" },
 	};
