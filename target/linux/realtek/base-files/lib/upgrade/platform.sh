@@ -76,6 +76,11 @@ platform_check_image() {
 	local board=$(board_name)
 
 	case "$board" in
+	alphion,asee-1447|\
+	bananapi,bpi-rt2|\
+	eltex,rg-5520)
+		platform_check_image_rtl9607c_oneslot || return 1
+		;;
 	draytek,g2282x)
 		draytek_g2282x_set_part_name || return 1
 		;;
@@ -105,6 +110,11 @@ platform_do_upgrade() {
 	local board=$(board_name)
 
 	case "$board" in
+	alphion,asee-1447|\
+	bananapi,bpi-rt2|\
+	eltex,rg-5520)
+		platform_do_upgrade_rtl9607c_oneslot "$1"
+		;;
 	buffalo,wsr-1500ax2s)
 		buffalo_wsr1500ax2s_do_upgrade "$1"
 		;;
@@ -112,12 +122,10 @@ platform_do_upgrade() {
 		draytek_g2282x_set_part_name || return 1
 		default_do_upgrade "$1"
 		;;
-	eltex,rg-5520)
-		platform_do_upgrade_rtl9607c_oneslot "$1"
-		;;
 	linksys,lgs328c|\
 	linksys,lgs328mpc-v2|\
-	linksys,lgs352c)
+	linksys,lgs352c|\
+	linksys,lgs352mpc-v2)
 		nand_do_upgrade "$1"
 		;;
 	plasmacloud,esx28|\
@@ -131,10 +139,12 @@ platform_do_upgrade() {
 	tplink,festa-fs308g-v1|\
 	tplink,sg2008p-v1|\
 	tplink,sg2008p-v3|\
+	tplink,sg2210mp-v1|\
 	tplink,sg2210p-v3)
 		tplink_sg2xxx_fix_mtdparts
 		default_do_upgrade "$1"
 		;;
+	zyxel,gs1920-24hp-v2|\
 	zyxel,xgs1930-28|\
 	zyxel,xgs1930-28hp|\
 	zyxel,xgs2220-30hp|\

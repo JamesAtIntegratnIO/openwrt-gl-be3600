@@ -12,7 +12,7 @@ endef
 
 define Device/FitImage
 	KERNEL_SUFFIX := -uImage.itb
-	KERNEL = kernel-bin | gzip | fit gzip $$(KDIR)/image-$$(DEVICE_DTS).dtb
+	KERNEL = kernel-bin | libdeflate-gzip | fit gzip $$(KDIR)/image-$$(DEVICE_DTS).dtb
 	KERNEL_NAME := Image
 endef
 
@@ -43,6 +43,14 @@ define Device/DniImage
 	IMAGE/factory.img := append-kernel | netgear-fit-padding | append-uImage-fakehdr filesystem | append-rootfs | pad-rootfs | netgear-dni
 	IMAGE/sysupgrade.bin := append-kernel | netgear-fit-padding | append-uImage-fakehdr filesystem | \
 		append-rootfs | pad-rootfs | check-size | append-metadata
+endef
+
+define Device/ZyXELImageLzma
+	$(call Device/FitImageLzma)
+	DEVICE_VARS += ROOTFS_SIZE
+	IMAGES += factory.bin
+	IMAGE/factory.bin := append-rootfs | pad-rootfs | pad-to 64k | check-size $$$$(ROOTFS_SIZE) | zyxel-ras-image separate-kernel
+	IMAGE/sysupgrade.bin/squashfs := append-rootfs | pad-rootfs | check-size $$$$(ROOTFS_SIZE) | sysupgrade-tar rootfs=$$$$@ | append-metadata
 endef
 
 define Build/append-rootfshdr
@@ -320,7 +328,7 @@ TARGET_DEVICES += buffalo_wtr-m2133hp
 
 define Device/cellc_rtl30vw
 	KERNEL_SUFFIX := -zImage.itb
-	KERNEL_INITRAMFS = kernel-bin | gzip | fit gzip $$(KDIR)/image-$$(DEVICE_DTS).dtb
+	KERNEL_INITRAMFS = kernel-bin | libdeflate-gzip | fit gzip $$(KDIR)/image-$$(DEVICE_DTS).dtb
 	KERNEL = kernel-bin | fit none $$(KDIR)/image-$$(DEVICE_DTS).dtb | uImage lzma | pad-to 2048
 	KERNEL_NAME := zImage
 	KERNEL_IN_UBI :=
@@ -389,7 +397,7 @@ define Device/devolo_magic-2-wifi-next
 
 	# If the bootloader sees 0xDEADC0DE and this trailer at the 64k boundary of a TFTP image
 	# it will bootm it, just like we want for the initramfs.
-	KERNEL_INITRAMFS := kernel-bin | gzip | fit gzip $$(KDIR)/image-$$(DEVICE_DTS).dtb | pad-to 64k |\
+	KERNEL_INITRAMFS := kernel-bin | libdeflate-gzip | fit gzip $$(KDIR)/image-$$(DEVICE_DTS).dtb | pad-to 64k |\
 		append-string -e '\xDE\xAD\xC0\xDE{"fl_initramfs":""}\x00'
 
 	IMAGE_SIZE := 26624k
@@ -626,7 +634,7 @@ define Device/glinet_gl-b2200
 	IMAGE/emmc.img.gz := qsdk-ipq-app-gpt |\
 		pad-to 1024k | append-kernel |\
 		pad-to 33792k | append-rootfs |\
-		append-metadata | gzip
+		append-metadata | libdeflate-gzip
 	IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
 	DEVICE_PACKAGES := ath10k-firmware-qca9888-ct \
 		kmod-fs-ext4 kmod-mmc kmod-spi-dev mkf2fs e2fsprogs kmod-fs-f2fs
@@ -909,7 +917,7 @@ define Device/meraki_z3c
 	$(call Device/meraki_common)
 	DEVICE_MODEL := Z3C
 	DEVICE_DTS_CONFIG := config@3
-	DEVICE_PACKAGES += kmod-usb-acm kmod-usb-net kmod-usb-net-cdc-ether -ath10k-firmware-qca9887-ct
+	DEVICE_PACKAGES += kmod-usb-acm kmod-usb-net kmod-usb-net-cdc-ether -ath10k-firmware-qca9887-ct ipq-wifi-meraki_z3
 endef
 TARGET_DEVICES += meraki_z3c
 
@@ -1499,3 +1507,21 @@ define Device/zyxel_wre6606
 endef
 # Missing DSA Setup
 #TARGET_DEVICES += zyxel_wre6606
+
+define Device/zyxel_wsq50
+	$(call Device/ZyXELImageLzma)
+	DEVICE_VENDOR := Zyxel
+	DEVICE_MODEL := WSQ50
+	SOC := qcom-ipq4019
+	BLOCKSIZE := 64k
+	KERNEL_SIZE := 4096k
+	ROOTFS_SIZE := 65535k
+	RAS_BOARD := WSQ50
+	RAS_ROOTFS_SIZE := 20934k
+	RAS_VERSION := "$(VERSION_DIST) $(REVISION)"
+	DEVICE_PACKAGES := \
+		-ath10k-firmware-qca4019 -ath10k-firmware-qca4019-ct -ath10k-firmware-qca9984 -ath10k-firmware-qca9984-ct \
+		ath10k-firmware-qca4019-ct-full-htt ath10k-firmware-qca9984-ct-full-htt ipq-wifi-zyxel_wsq50 \
+		kmod-ath3k kmod-bluetooth blockd kmod-fs-ext4 e2fsprogs kmod-usb-storage kmod-fs-vfat kmod-leds-lp5562
+endef
+TARGET_DEVICES += zyxel_wsq50
